@@ -118,6 +118,7 @@ test("packed collection installs cleanly and is discovered by the supported Pi v
       .map((extension) => relative(installedPackage, extension.resolvedPath).replaceAll("\\", "/"))
       .sort();
     assert.deepEqual(loadedPaths, [
+      "extensions/ask-user-question.ts",
       "extensions/auto-mode/index.ts",
       "extensions/copy-prompt.ts",
       "extensions/hello.ts",
