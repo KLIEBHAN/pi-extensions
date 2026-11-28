@@ -176,7 +176,7 @@ export default function askUserQuestionExtension(pi: ExtensionAPI) {
 
 				if (q.multiSelect === true) {
 					const multiTitle = `${prefix}${text}\n\n${lines.join("\n")}\n\nEnter the numbers of all that apply.`;
-					const raw = await ctx.ui.input(multiTitle, "1,2; or custom answer");
+					const raw = await ctx.ui.input(multiTitle, "1,2; or custom answer", { signal });
 					if (raw === undefined) {
 						answers.push({ ...(header ? { header } : {}), question: text, answer: null, cancelled: true });
 					} else {
@@ -191,7 +191,7 @@ export default function askUserQuestionExtension(pi: ExtensionAPI) {
 
 				const selectTitle = `${prefix}${text}${previewBlock(q.options)}`;
 				const sentinel = `${q.options.length + 1}. Type something.`;
-				const choice = await ctx.ui.select(selectTitle, [...lines, sentinel]);
+				const choice = await ctx.ui.select(selectTitle, [...lines, sentinel], { signal });
 
 				if (choice === undefined) {
 					answers.push({ ...(header ? { header } : {}), question: text, answer: null, cancelled: true });
@@ -200,7 +200,7 @@ export default function askUserQuestionExtension(pi: ExtensionAPI) {
 
 				if (choice === sentinel) {
 					const followUpTitle = `${prefix}${text}\n\n${lines.join("\n")}\n\nType your answer:`;
-					const custom = await ctx.ui.input(followUpTitle, ""); // empty placeholder: T3 detects this follow-up and auto-fills the card's free text
+					const custom = await ctx.ui.input(followUpTitle, "", { signal }); // empty placeholder: T3 detects this follow-up and auto-fills the card's free text
 					if (custom === undefined) {
 						answers.push({ ...(header ? { header } : {}), question: text, answer: null, cancelled: true });
 					} else {
