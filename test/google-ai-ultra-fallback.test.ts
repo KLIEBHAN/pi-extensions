@@ -136,11 +136,19 @@ test("detectMonthlyAllowance429 separates allowance 429 from burst, non-429, zer
 		{ isAllowance429: false, cooldownSeconds: 0 },
 	);
 
-	// Zero-limit unsupported model must NOT trigger fallback
+	// Zero-limit unsupported model (raw or Pi-formatted) must NOT trigger fallback
 	assert.deepEqual(
 		detectMonthlyAllowance429({
 			status: 429,
 			errorMessage: "429 Rate limit exceeded for model foo (limit: 0 requests per day)",
+		}),
+		{ isAllowance429: false, cooldownSeconds: 0 },
+	);
+	assert.deepEqual(
+		detectMonthlyAllowance429({
+			status: 429,
+			retryAfterSeconds: 3_600,
+			errorMessage: "429 Resource exhausted gemini-foo is not available on the Google AI Ultra plan. Choose another model.",
 		}),
 		{ isAllowance429: false, cooldownSeconds: 0 },
 	);
@@ -195,7 +203,22 @@ test("cooldown persistence preserves max deadline, retains in-memory fallback, a
 		assert.equal(readCooldownState(file, 5_000)?.cooldownUntil, 20_000);
 		assert.equal(existsSync(file), true);
 
-		// Clearing removes the actual file and in-memory state
+		// External removal (e.g. another Pi process running /ultra-fallback clear) takes effect immediately
+		rmSync(file, { force: true });
+		assert.equal(existsSync(file), false);
+		assert.equal(readCooldownState(file, 5_000), undefined);
+
+		// Clearing via helper also removes the file and in-memory state
+		writeCooldownState(
+			file,
+			{
+				cooldownUntil: 20_000,
+				reason: "recreated",
+				updatedAt: "2026-12-10T10:00:02.000Z",
+				modelId: "gemini-4-neon",
+			},
+			3_000,
+		);
 		assert.equal(clearCooldownState(file), true);
 		assert.equal(existsSync(file), false);
 		assert.equal(readCooldownState(file, 5_000), undefined);

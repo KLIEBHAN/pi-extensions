@@ -26,6 +26,7 @@ const ALLOWANCE_MESSAGE_RE =
 const SANITIZED_ALLOWANCE_RE =
 	/rate limit exceeded(?: for model \S+)? \((?:limit:\s*(\d+)\s+)?(?:tokens|requests|usage|allowance) per (?:month|day)\)/i;
 const PER_MINUTE_LIMIT_RE = /\b(?:per minute|requests per min(?:ute)?|tokens per min(?:ute)?|RPM|TPM)\b/i;
+const NOT_ON_PLAN_RE = /is not available on the Google AI Ultra plan/i;
 const RESET_DURATION_RE = /resets in\s+(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m)?/i;
 
 export interface CooldownState {
@@ -130,7 +131,7 @@ export function detectMonthlyAllowance429(input: AllowanceCheckInput): Allowance
 
 	const hasAllowanceText = ALLOWANCE_MESSAGE_RE.test(msg);
 	const sanitized = SANITIZED_ALLOWANCE_RE.exec(msg);
-	const isZeroLimit = sanitized?.[1] === "0";
+	const isZeroLimit = sanitized?.[1] === "0" || NOT_ON_PLAN_RE.test(msg);
 	const isPerMinuteText = PER_MINUTE_LIMIT_RE.test(msg);
 	const hasLongRetryAfter =
 		input.retryAfterSeconds !== undefined && input.retryAfterSeconds >= MIN_ALLOWANCE_RESET_SECONDS;
@@ -200,14 +201,14 @@ export function writeCooldownState(filePath: string, state: CooldownState, nowMs
 			? { ...state, cooldownUntil: existing.cooldownUntil }
 			: state;
 
-	inMemoryCooldowns.set(filePath, merged);
-
 	let tempPath: string | undefined;
 	try {
 		mkdirSync(dirname(filePath), { recursive: true });
 		tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
 		writeFileSync(tempPath, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
 		renameSync(tempPath, filePath);
+		// Disk is the shared source of truth once persisted, so an external clear propagates immediately.
+		inMemoryCooldowns.delete(filePath);
 		return true;
 	} catch {
 		if (tempPath) {
@@ -217,6 +218,8 @@ export function writeCooldownState(filePath: string, state: CooldownState, nowMs
 				// Best-effort cleanup of temp file.
 			}
 		}
+		// Retain in-memory cooldown only when disk persistence fails.
+		inMemoryCooldowns.set(filePath, merged);
 		return false;
 	}
 }
