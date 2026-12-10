@@ -158,4 +158,31 @@ test("lockfile excludes the resolved brace-expansion and protobufjs advisory ran
     [],
     "package-lock.json must not contain versions affected by GHSA-j3f2-48v5-ccww",
   );
+
+  const vulnerableCrossSpawn = lockedVersions("cross-spawn").filter(([, version]) =>
+    compareVersions(version, "7.0.0") >= 0 && compareVersions(version, "7.1.0") <= 0
+  );
+  assert.deepEqual(
+    vulnerableCrossSpawn,
+    [],
+    "package-lock.json must not contain versions affected by cross-spawn command/argument injection advisories",
+  );
+
+  const vulnerableMinimatch = lockedVersions("minimatch").filter(([, version]) =>
+    compareVersions(version, "7.4.0") >= 0 && compareVersions(version, "11.0.9") <= 0
+  );
+  assert.deepEqual(
+    vulnerableMinimatch,
+    [],
+    "package-lock.json must not contain versions affected by minimatch advisories (<= 11.0.9)",
+  );
+
+  const vulnerableWs = lockedVersions("ws").filter(([, version]) =>
+    compareVersions(version, "8.0.0") >= 0 && compareVersions(version, "8.22.2") <= 0
+  );
+  assert.deepEqual(
+    vulnerableWs,
+    [],
+    "package-lock.json must not contain versions affected by GHSA-37g9-w4hg-h9qr",
+  );
 });
