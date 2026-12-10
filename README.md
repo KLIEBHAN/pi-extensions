@@ -90,6 +90,7 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 | `copy-prompt.ts` | Adds `Alt+C` / `Ctrl+Alt+C` to copy the current prompt draft to the system clipboard, including a macOS `Option+C` fallback | `pi -e ./extensions/copy-prompt.ts` |
 | `permission-gate.ts` | Asks for confirmation before dangerous bash commands | `pi -e ./extensions/permission-gate.ts` |
 | `ask-user-question.ts` | Adds the `ask_user_question` tool: structured single- or multi-select questions with an "Other" free-text answer, shown as question cards in T3 Code | `pi -e ./extensions/ask-user-question.ts` |
+| `google-ai-ultra-fallback.ts` | Fails over `google-ai-ultra` monthly-allowance 429 responses in-turn to `cpa/gemini-api/<model>` and shares a cooldown file across Pi processes | `pi -e ./extensions/google-ai-ultra-fallback.ts` |
 | `auto-mode/` | Controller-driven autonomous improvement loop that keeps iterating with transparent follow-up prompts | `/auto on --iterations 8 improve onboarding robustness` |
 | `prompt-autocomplete/` | Copilot/Cursor-style inline AI autocomplete for the prompt editor with Tab accept and Escape dismiss | `pi -e ./extensions/prompt-autocomplete --prompt-autocomplete` |
 | `review-cycle/` | Runs implement → fresh-context code review → apply-review feedback as a managed workflow | `/review-cycle add input validation` |
