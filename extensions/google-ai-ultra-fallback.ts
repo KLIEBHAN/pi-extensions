@@ -22,9 +22,10 @@ export const DEFAULT_COOLDOWN_SECONDS = 3_600;
 export const MAX_COOLDOWN_SECONDS = 31 * 86_400;
 
 const ALLOWANCE_MESSAGE_RE =
-	/reached (?:your monthly|today's) .*?(?:allowance|limit)|Monthly Google AI Ultra allowance reached/i;
+	/reached (?:your (?:monthly|daily)|today's) .*?(?:allowance|limit)|Monthly Google AI Ultra allowance reached/i;
 const SANITIZED_ALLOWANCE_RE =
 	/rate limit exceeded(?: for model \S+)? \((?:limit:\s*(\d+)\s+)?(?:tokens|requests|usage|allowance) per (?:month|day)\)/i;
+const PER_MINUTE_LIMIT_RE = /\b(?:per minute|requests per min(?:ute)?|tokens per min(?:ute)?|RPM|TPM)\b/i;
 const RESET_DURATION_RE = /resets in\s+(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m)?/i;
 
 export interface CooldownState {
@@ -50,6 +51,7 @@ export interface FallbackOptions {
 	readonly fallbackModelPrefix?: string;
 	readonly cooldownFilePath?: string;
 	readonly now?: () => number;
+	readonly getClearGeneration?: () => number;
 }
 
 export type StreamSimpleFn = (
@@ -61,6 +63,8 @@ export type StreamSimpleFn = (
 type ExtendedStreamOptions = SimpleStreamOptions & {
 	readonly env?: Record<string, string>;
 };
+
+const inMemoryCooldowns = new Map<string, CooldownState>();
 
 export function getCooldownFilePath(override?: string): string {
 	if (override) return override;
@@ -111,14 +115,23 @@ function clampCooldownSeconds(seconds: number): number {
 
 /**
  * Decide whether a Google AI Ultra failure is a monthly/daily allowance 429 (not a 1-minute burst
- * limit, auth expiry, or unsupported zero-limit model).
+ * limit, auth expiry, non-429 error, or unsupported zero-limit model).
  */
 export function detectMonthlyAllowance429(input: AllowanceCheckInput): AllowanceCheckResult {
 	const msg = input.errorMessage ?? "";
+	if (input.status !== undefined && input.status !== 429) {
+		return { isAllowance429: false, cooldownSeconds: 0 };
+	}
+
 	const is429 = input.status === 429 || /^429\b/.test(msg.trim());
+	if (!is429) {
+		return { isAllowance429: false, cooldownSeconds: 0 };
+	}
+
 	const hasAllowanceText = ALLOWANCE_MESSAGE_RE.test(msg);
 	const sanitized = SANITIZED_ALLOWANCE_RE.exec(msg);
 	const isZeroLimit = sanitized?.[1] === "0";
+	const isPerMinuteText = PER_MINUTE_LIMIT_RE.test(msg);
 	const hasLongRetryAfter =
 		input.retryAfterSeconds !== undefined && input.retryAfterSeconds >= MIN_ALLOWANCE_RESET_SECONDS;
 
@@ -128,7 +141,8 @@ export function detectMonthlyAllowance429(input: AllowanceCheckInput): Allowance
 
 	const isAllowance429 =
 		hasAllowanceText ||
-		(is429 && (Boolean(sanitized) || hasLongRetryAfter));
+		Boolean(sanitized) ||
+		(hasLongRetryAfter && !isPerMinuteText);
 
 	if (!isAllowance429) {
 		return { isAllowance429: false, cooldownSeconds: 0 };
@@ -147,7 +161,7 @@ export function detectMonthlyAllowance429(input: AllowanceCheckInput): Allowance
 	};
 }
 
-export function readCooldownState(filePath: string, nowMs = Date.now()): CooldownState | undefined {
+function readCooldownFileOnly(filePath: string, nowMs: number): CooldownState | undefined {
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
 		if (typeof parsed !== "object" || parsed === null) return undefined;
@@ -167,18 +181,48 @@ export function readCooldownState(filePath: string, nowMs = Date.now()): Cooldow
 	}
 }
 
-export function writeCooldownState(filePath: string, state: CooldownState): void {
+export function readCooldownState(filePath: string, nowMs = Date.now()): CooldownState | undefined {
+	const fromDisk = readCooldownFileOnly(filePath, nowMs);
+	const fromMemory = inMemoryCooldowns.get(filePath);
+	const activeMemory = fromMemory && fromMemory.cooldownUntil > nowMs ? fromMemory : undefined;
+	if (!activeMemory && fromMemory) {
+		inMemoryCooldowns.delete(filePath);
+	}
+	if (!fromDisk) return activeMemory;
+	if (!activeMemory) return fromDisk;
+	return fromDisk.cooldownUntil >= activeMemory.cooldownUntil ? fromDisk : activeMemory;
+}
+
+export function writeCooldownState(filePath: string, state: CooldownState, nowMs = Date.now()): boolean {
+	const existing = readCooldownState(filePath, nowMs);
+	const merged: CooldownState =
+		existing && existing.cooldownUntil > state.cooldownUntil
+			? { ...state, cooldownUntil: existing.cooldownUntil }
+			: state;
+
+	inMemoryCooldowns.set(filePath, merged);
+
+	let tempPath: string | undefined;
 	try {
 		mkdirSync(dirname(filePath), { recursive: true });
-		const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-		writeFileSync(tempPath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+		tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+		writeFileSync(tempPath, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
 		renameSync(tempPath, filePath);
+		return true;
 	} catch {
-		// Never break an active model request if cooldown persistence fails.
+		if (tempPath) {
+			try {
+				rmSync(tempPath, { force: true });
+			} catch {
+				// Best-effort cleanup of temp file.
+			}
+		}
+		return false;
 	}
 }
 
 export function clearCooldownState(filePath: string): boolean {
+	inMemoryCooldowns.delete(filePath);
 	try {
 		rmSync(filePath, { force: true });
 		return true;
@@ -240,14 +284,37 @@ function createErrorMessage(model: Model<Api>, error: unknown, aborted: boolean)
 	};
 }
 
-async function pipeStream(
-	source: AssistantMessageEventStream,
+function pushTerminalError(
+	target: AssistantMessageEventStream,
+	model: Model<Api>,
+	error: unknown,
+	aborted: boolean,
+): void {
+	const errEvent: AssistantMessageEvent = {
+		type: "error",
+		reason: aborted ? "aborted" : "error",
+		error: createErrorMessage(model, error, aborted),
+	};
+	target.push(errEvent);
+	target.end();
+}
+
+async function pipeFallbackSafely(
+	registry: Pick<ModelRegistry, "streamSimple">,
+	fallbackModel: Model<Api>,
+	context: TranscriptContext,
+	options: SimpleStreamOptions | undefined,
 	target: AssistantMessageEventStream,
 ): Promise<void> {
-	for await (const event of source) {
-		target.push(event);
+	try {
+		const fallbackStream = registry.streamSimple(fallbackModel, context, stripProviderAuth(options));
+		for await (const event of fallbackStream) {
+			target.push(event);
+		}
+		target.end();
+	} catch (error) {
+		pushTerminalError(target, fallbackModel, error, Boolean(options?.signal?.aborted));
 	}
-	target.end();
 }
 
 export interface FallbackStreamDeps {
@@ -262,27 +329,37 @@ export interface FallbackStreamDeps {
  */
 export function createFallbackStreamSimple(deps: FallbackStreamDeps): StreamSimpleFn {
 	const now = deps.options?.now ?? Date.now;
+	const getClearGeneration = deps.options?.getClearGeneration ?? (() => 0);
 
 	return (model, context, options) => {
-		const registry = deps.getRegistry();
-		const cooldownPath = getCooldownFilePath(deps.options?.cooldownFilePath);
-
-		if (registry) {
-			const activeCooldown = readCooldownState(cooldownPath, now());
-			if (activeCooldown) {
-				const fallbackModel = resolveFallbackModel(registry, model.id, deps.options);
-				if (fallbackModel) {
-					return registry.streamSimple(fallbackModel, context, stripProviderAuth(options));
-				}
-			}
-		}
-
 		const output = createAssistantMessageEventStream();
+		const cooldownPath = getCooldownFilePath(deps.options?.cooldownFilePath);
+		const requestClearGeneration = getClearGeneration();
 
 		void (async () => {
+			const initialRegistry = deps.getRegistry();
+			if (initialRegistry) {
+				const activeCooldown = readCooldownState(cooldownPath, now());
+				if (activeCooldown) {
+					const fallbackModel = resolveFallbackModel(initialRegistry, model.id, deps.options);
+					if (fallbackModel) {
+						await pipeFallbackSafely(initialRegistry, fallbackModel, context, options, output);
+						return;
+					}
+				}
+			}
+
 			let lastStatus: number | undefined;
 			let lastRetryAfterSeconds: number | undefined;
-			let emittedNonError = false;
+			let pendingStart: AssistantMessageEvent | undefined;
+			let emittedContent = false;
+
+			const flushPendingStart = (): void => {
+				if (pendingStart) {
+					output.push(pendingStart);
+					pendingStart = undefined;
+				}
+			};
 
 			const tryAllowanceFallback = async (errorMessage: string | undefined): Promise<boolean> => {
 				const check = detectMonthlyAllowance429({
@@ -293,23 +370,28 @@ export function createFallbackStreamSimple(deps: FallbackStreamDeps): StreamSimp
 				if (!check.isAllowance429) return false;
 
 				const currentMs = now();
-				writeCooldownState(cooldownPath, {
-					cooldownUntil: currentMs + check.cooldownSeconds * 1000,
-					reason: (errorMessage ?? "429 monthly allowance reached").slice(0, 300),
-					updatedAt: new Date(currentMs).toISOString(),
-					modelId: model.id,
-				});
+				if (getClearGeneration() === requestClearGeneration) {
+					writeCooldownState(
+						cooldownPath,
+						{
+							cooldownUntil: currentMs + check.cooldownSeconds * 1000,
+							reason: (errorMessage ?? "429 monthly allowance reached").slice(0, 300),
+							updatedAt: new Date(currentMs).toISOString(),
+							modelId: model.id,
+						},
+						currentMs,
+					);
+				}
 
 				const liveRegistry = deps.getRegistry();
-				if (emittedNonError || !liveRegistry) return false;
+				if (emittedContent || !liveRegistry) return false;
 
 				const fallbackModel = resolveFallbackModel(liveRegistry, model.id, deps.options);
 				if (!fallbackModel) return false;
 
-				await pipeStream(
-					liveRegistry.streamSimple(fallbackModel, context, stripProviderAuth(options)),
-					output,
-				);
+				// Discard any unforwarded primary `start` so the fallback emits one clean `start`.
+				pendingStart = undefined;
+				await pipeFallbackSafely(liveRegistry, fallbackModel, context, options, output);
 				return true;
 			};
 
@@ -328,8 +410,16 @@ export function createFallbackStreamSimple(deps: FallbackStreamDeps): StreamSimp
 			try {
 				const primaryStream = deps.baseStreamSimple(model, context, primaryOptions);
 				for await (const event of primaryStream) {
+					if (event.type === "start" && !emittedContent && !pendingStart) {
+						// Defer `start` until the first content or terminal non-error event so an
+						// SSE-delivered allowance 429 before any generated output can still fail over.
+						pendingStart = event;
+						continue;
+					}
+
 					if (event.type !== "error") {
-						emittedNonError = true;
+						flushPendingStart();
+						emittedContent = true;
 						output.push(event);
 						continue;
 					}
@@ -338,10 +428,12 @@ export function createFallbackStreamSimple(deps: FallbackStreamDeps): StreamSimp
 					if (!isAborted && (await tryAllowanceFallback(event.error.errorMessage))) {
 						return;
 					}
+					flushPendingStart();
 					output.push(event);
 					output.end();
 					return;
 				}
+				flushPendingStart();
 				output.end();
 			} catch (error) {
 				const aborted = Boolean(options?.signal?.aborted);
@@ -349,13 +441,8 @@ export function createFallbackStreamSimple(deps: FallbackStreamDeps): StreamSimp
 				if (!aborted && (await tryAllowanceFallback(errorMessage))) {
 					return;
 				}
-				const errEvent: AssistantMessageEvent = {
-					type: "error",
-					reason: aborted ? "aborted" : "error",
-					error: createErrorMessage(model, error, aborted),
-				};
-				output.push(errEvent);
-				output.end();
+				flushPendingStart();
+				pushTerminalError(output, model, error, aborted);
 			}
 		})();
 
@@ -371,6 +458,7 @@ function getBaseChatApi(provider: Provider): Api | undefined {
 export default function (pi: ExtensionAPI) {
 	let activeRegistry: ModelRegistry | undefined;
 	let wrapped = false;
+	let clearGeneration = 0;
 
 	pi.on("session_start", (_event, ctx) => {
 		activeRegistry = ctx.modelRegistry;
@@ -385,9 +473,11 @@ export default function (pi: ExtensionAPI) {
 		const streamSimple = createFallbackStreamSimple({
 			baseStreamSimple: (model, context, options) => baseProvider.streamSimple(model, context, options),
 			getRegistry: () => activeRegistry,
+			options: { getClearGeneration: () => clearGeneration },
 		});
 
 		wrapped = true;
+		// Intentionally omit `models` so Pi preserves the built-in `google-ai-ultra` catalog and OAuth auth.
 		pi.registerProvider(ULTRA_PROVIDER_ID, {
 			api: baseApi,
 			streamSimple,
@@ -400,13 +490,19 @@ export default function (pi: ExtensionAPI) {
 			const cooldownPath = getCooldownFilePath();
 			const subcommand = args.trim().toLowerCase();
 			if (subcommand === "clear" || subcommand === "reset") {
-				clearCooldownState(cooldownPath);
-				ctx.ui.notify("Google AI Ultra fallback cooldown cleared.", "info");
+				clearGeneration += 1;
+				const cleared = clearCooldownState(cooldownPath);
+				if (cleared) {
+					ctx.ui.notify("Google AI Ultra fallback cooldown cleared.", "info");
+				} else {
+					ctx.ui.notify(`Failed to remove Google AI Ultra cooldown file: ${cooldownPath}`, "error");
+				}
 				return;
 			}
 
 			const state = readCooldownState(cooldownPath);
-			const fallbackModel = resolveFallbackModel(ctx.modelRegistry, "gemini-4-neon");
+			const targetModelId = state?.modelId ?? "gemini-4-neon";
+			const fallbackModel = resolveFallbackModel(ctx.modelRegistry, targetModelId);
 			const targetLabel = fallbackModel ? `${fallbackModel.provider}/${fallbackModel.id}` : "not available";
 			if (!state) {
 				ctx.ui.notify(
@@ -417,7 +513,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			const remainingMin = Math.max(1, Math.ceil((state.cooldownUntil - Date.now()) / 60_000));
 			ctx.ui.notify(
-				`Google AI Ultra fallback: active until ${new Date(state.cooldownUntil).toISOString()} (~${remainingMin}m left, target=${targetLabel})`,
+				`Google AI Ultra fallback: active until ${new Date(state.cooldownUntil).toISOString()} (~${remainingMin}m left, model=${targetModelId}, target=${targetLabel})`,
 				"warning",
 			);
 		},

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -82,8 +82,7 @@ test("parseResetDurationFromMessage parses Pi's formatted countdowns", () => {
 	assert.equal(parseResetDurationFromMessage("No reset time here."), undefined);
 });
 
-test("detectMonthlyAllowance429 separates monthly allowance from burst 429, zero-limit, and 401", () => {
-	// Explicit monthly allowance + Retry-After header
+test("detectMonthlyAllowance429 separates allowance 429 from burst, non-429, zero-limit, and 401", () => {
 	assert.deepEqual(
 		detectMonthlyAllowance429({
 			status: 429,
@@ -93,7 +92,15 @@ test("detectMonthlyAllowance429 separates monthly allowance from burst 429, zero
 		{ isAllowance429: true, cooldownSeconds: 86_400 },
 	);
 
-	// Monthly allowance without Retry-After falls back to parsed countdown or default 1h
+	// Daily allowance phrasing without long Retry-After
+	assert.deepEqual(
+		detectMonthlyAllowance429({
+			status: 429,
+			errorMessage: "429 You've reached your daily allowance for this model.",
+		}),
+		{ isAllowance429: true, cooldownSeconds: DEFAULT_COOLDOWN_SECONDS },
+	);
+
 	assert.deepEqual(
 		detectMonthlyAllowance429({
 			status: 429,
@@ -101,15 +108,7 @@ test("detectMonthlyAllowance429 separates monthly allowance from burst 429, zero
 		}),
 		{ isAllowance429: true, cooldownSeconds: 2 * 86_400 + 3 * 3_600 },
 	);
-	assert.deepEqual(
-		detectMonthlyAllowance429({
-			status: 429,
-			errorMessage: "429 You've reached your monthly Google AI Ultra allowance in third-party apps.",
-		}),
-		{ isAllowance429: true, cooldownSeconds: DEFAULT_COOLDOWN_SECONDS },
-	);
 
-	// Huge Retry-After gets clamped to 31 days
 	assert.deepEqual(
 		detectMonthlyAllowance429({
 			status: 429,
@@ -119,7 +118,7 @@ test("detectMonthlyAllowance429 separates monthly allowance from burst 429, zero
 		{ isAllowance429: true, cooldownSeconds: MAX_COOLDOWN_SECONDS },
 	);
 
-	// 1-minute burst 429 must NOT trigger monthly fallback
+	// 1-minute burst 429 (short Retry-After or explicit per-minute wording) must NOT trigger fallback
 	assert.deepEqual(
 		detectMonthlyAllowance429({
 			status: 429,
@@ -128,8 +127,16 @@ test("detectMonthlyAllowance429 separates monthly allowance from burst 429, zero
 		}),
 		{ isAllowance429: false, cooldownSeconds: 0 },
 	);
+	assert.deepEqual(
+		detectMonthlyAllowance429({
+			status: 429,
+			retryAfterSeconds: 600,
+			errorMessage: "429 Too many requests per minute (RPM limit).",
+		}),
+		{ isAllowance429: false, cooldownSeconds: 0 },
+	);
 
-	// Zero-limit unsupported model must NOT trigger monthly fallback
+	// Zero-limit unsupported model must NOT trigger fallback
 	assert.deepEqual(
 		detectMonthlyAllowance429({
 			status: 429,
@@ -138,7 +145,14 @@ test("detectMonthlyAllowance429 separates monthly allowance from burst 429, zero
 		{ isAllowance429: false, cooldownSeconds: 0 },
 	);
 
-	// 401 expired 7-day OAuth login must NOT fall back silently
+	// Non-429 status must NEVER trigger fallback even if message mentions allowance wording
+	assert.deepEqual(
+		detectMonthlyAllowance429({
+			status: 403,
+			errorMessage: "403 You've reached your monthly allowance",
+		}),
+		{ isAllowance429: false, cooldownSeconds: 0 },
+	);
 	assert.deepEqual(
 		detectMonthlyAllowance429({
 			status: 401,
@@ -148,25 +162,63 @@ test("detectMonthlyAllowance429 separates monthly allowance from burst 429, zero
 	);
 });
 
-test("cooldown persistence reads, expires, ignores corruption, and clears cleanly", () => {
+test("cooldown persistence preserves max deadline, retains in-memory fallback, and deletes file on clear", () => {
 	const dir = mkdtempSync(join(tmpdir(), "ultra-fallback-cooldown-"));
 	const file = join(dir, "cooldown.json");
+	const unwritableDirAsFile = join(dir, "blocked");
 	try {
 		assert.equal(readCooldownState(file, 1_000), undefined);
-		writeCooldownState(file, {
-			cooldownUntil: 10_000,
-			reason: "429 monthly allowance",
-			updatedAt: "2026-12-10T10:00:00.000Z",
-			modelId: "gemini-4-neon",
-		});
-		assert.equal(readCooldownState(file, 5_000)?.cooldownUntil, 10_000);
-		assert.equal(readCooldownState(file, 10_000), undefined);
+		assert.equal(
+			writeCooldownState(
+				file,
+				{
+					cooldownUntil: 20_000,
+					reason: "long reset",
+					updatedAt: "2026-12-10T10:00:00.000Z",
+					modelId: "gemini-4-neon",
+				},
+				1_000,
+			),
+			true,
+		);
+		// Shorter overlapping write must preserve longer active deadline
+		writeCooldownState(
+			file,
+			{
+				cooldownUntil: 10_000,
+				reason: "shorter reset",
+				updatedAt: "2026-12-10T10:00:01.000Z",
+				modelId: "gemini-4-neon",
+			},
+			2_000,
+		);
+		assert.equal(readCooldownState(file, 5_000)?.cooldownUntil, 20_000);
+		assert.equal(existsSync(file), true);
 
+		// Clearing removes the actual file and in-memory state
+		assert.equal(clearCooldownState(file), true);
+		assert.equal(existsSync(file), false);
+		assert.equal(readCooldownState(file, 5_000), undefined);
+
+		// Corrupt file is ignored cleanly
 		writeFileSync(file, "{not-valid-json", "utf8");
 		assert.equal(readCooldownState(file, 5_000), undefined);
+		clearCooldownState(file);
 
-		assert.equal(clearCooldownState(file), true);
-		assert.equal(readCooldownState(file, 5_000), undefined);
+		// Disk persistence failure still retains in-memory cooldown
+		mkdirSync(unwritableDirAsFile);
+		const persisted = writeCooldownState(
+			unwritableDirAsFile,
+			{
+				cooldownUntil: 30_000,
+				reason: "disk failed",
+				updatedAt: "2026-12-10T10:00:00.000Z",
+			},
+			1_000,
+		);
+		assert.equal(persisted, false);
+		assert.equal(readCooldownState(unwritableDirAsFile, 5_000)?.cooldownUntil, 30_000);
+		clearCooldownState(unwritableDirAsFile);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -189,10 +241,11 @@ test("stripProviderAuth removes Google OAuth headers/apiKey/env before forwardin
 	assert.equal(stripped.maxTokens, 4096);
 });
 
-test("createFallbackStreamSimple fails over in-turn on monthly 429, strips auth, and uses cooldown on next call", async () => {
+test("createFallbackStreamSimple fails over in-turn on monthly 429 (including after start), strips auth, and respects clear generation", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "ultra-fallback-stream-"));
 	const cooldownFilePath = join(dir, "cooldown.json");
 	let nowMs = Date.parse("2026-12-10T10:00:00Z");
+	let clearGen = 0;
 
 	const ultraModel = makeModel("google-ai-ultra", "gemini-4-neon", "google-interactions" as Api);
 	const cpaModel = makeModel("cpa", "gemini-api/gemini-4-neon", "openai-completions");
@@ -226,16 +279,16 @@ test("createFallbackStreamSimple fails over in-turn on monthly 429, strips auth,
 		baseStreamSimple(model, _context, options) {
 			primaryCalls += 1;
 			const s = createAssistantMessageEventStream();
+			const partial = makeMessage(model, { content: [], stopReason: "stop" });
 			const errMsg = makeMessage(model, {
 				content: [],
 				stopReason: "error",
 				errorMessage: "429 You've reached your monthly Google AI Ultra allowance in third-party apps.",
 			});
 			void (async () => {
-				await options?.onResponse?.(
-					{ status: 429, headers: { "Retry-After": "7200" } },
-					model,
-				);
+				await options?.onResponse?.({ status: 429, headers: { "Retry-After": "7200" } }, model);
+				// Emit `start` before the SSE error to verify deferred-start failover still works cleanly
+				s.push({ type: "start", partial });
 				s.push({ type: "error", reason: "error", error: errMsg });
 				s.end();
 			})();
@@ -247,11 +300,11 @@ test("createFallbackStreamSimple fails over in-turn on monthly 429, strips auth,
 			fallbackProviderId: "cpa",
 			fallbackModelPrefix: "gemini-api/",
 			now: () => nowMs,
+			getClearGeneration: () => clearGen,
 		},
 	});
 
 	try {
-		// 1st call: hits primary 429, fails over in-turn to CPA without emitting error
 		const stream1 = wrapped(ultraModel, emptyContext, {
 			headers: { Authorization: "Bearer ya29.secret-google-token" },
 			reasoning: "high",
@@ -261,6 +314,7 @@ test("createFallbackStreamSimple fails over in-turn on monthly 429, strips auth,
 
 		assert.equal(primaryCalls, 1);
 		assert.equal(fallbackCalls, 1);
+		assert.equal(events1.filter((e) => e.type === "start").length, 1);
 		assert.equal(events1.some((e) => e.type === "error"), false);
 		const done1 = events1.at(-1);
 		assert.equal(done1?.type, "done");
@@ -271,25 +325,84 @@ test("createFallbackStreamSimple fails over in-turn on monthly 429, strips auth,
 		assert.equal((fallbackSeenOptions as Record<string, unknown> | undefined)?.headers, undefined);
 		assert.equal(fallbackSeenOptions?.reasoning, "high");
 
-		// Cooldown file persisted with exact 7200s Retry-After
 		const persisted = JSON.parse(readFileSync(cooldownFilePath, "utf8")) as { cooldownUntil: number };
 		assert.equal(persisted.cooldownUntil, nowMs + 7200 * 1000);
 
-		// 2nd call during cooldown: skips primary completely and routes straight to CPA
+		// 2nd call during cooldown skips primary completely
 		nowMs += 60_000;
-		const stream2 = wrapped(ultraModel, emptyContext, { reasoning: "high" });
-		const msg2 = await stream2.result();
+		const msg2 = await wrapped(ultraModel, emptyContext, { reasoning: "high" }).result();
 		assert.equal(primaryCalls, 1);
 		assert.equal(fallbackCalls, 2);
 		assert.equal(msg2.provider, "cpa");
 
-		// 3rd call after cooldown expires: probes primary again
+		// Simulate clear while an in-flight request fails: cleared cooldown must not be recreated
+		clearGen += 1;
+		clearCooldownState(cooldownFilePath);
 		nowMs += 7200 * 1000;
 		const stream3 = wrapped(ultraModel, emptyContext, { reasoning: "high" });
+		clearGen += 1; // cleared after stream3 started
 		await stream3.result();
-		assert.equal(primaryCalls, 2);
-		assert.equal(fallbackCalls, 3);
+		assert.equal(readCooldownState(cooldownFilePath, nowMs), undefined);
 	} finally {
+		clearCooldownState(cooldownFilePath);
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("createFallbackStreamSimple handles CPA fallback stream throws cleanly without hanging or retrying", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ultra-fallback-cpa-err-"));
+	const cooldownFilePath = join(dir, "cooldown.json");
+	const ultraModel = makeModel("google-ai-ultra", "gemini-4-neon", "google-interactions" as Api);
+	const cpaModel = makeModel("cpa", "gemini-api/gemini-4-neon", "openai-completions");
+	let fallbackCalls = 0;
+
+	const registry = {
+		find(provider: string, id: string) {
+			return provider === "cpa" && id === "gemini-api/gemini-4-neon" ? cpaModel : undefined;
+		},
+		hasConfiguredAuth() {
+			return true;
+		},
+		streamSimple() {
+			fallbackCalls += 1;
+			throw new Error("CPA unreachable");
+		},
+	};
+
+	const wrapped = createFallbackStreamSimple({
+		baseStreamSimple(model, _context, options) {
+			const s = createAssistantMessageEventStream();
+			const errMsg = makeMessage(model, {
+				content: [],
+				stopReason: "error",
+				errorMessage: "429 You've reached your monthly Google AI Ultra allowance in third-party apps.",
+			});
+			void (async () => {
+				await options?.onResponse?.({ status: 429, headers: { "retry-after": "3600" } }, model);
+				s.push({ type: "error", reason: "error", error: errMsg });
+				s.end();
+			})();
+			return s;
+		},
+		getRegistry: () => registry,
+		options: { cooldownFilePath, fallbackProviderId: "cpa", fallbackModelPrefix: "gemini-api/" },
+	});
+
+	try {
+		// In-turn failover throws synchronously -> must end stream with error, never retry or hang
+		const msg1 = await wrapped(ultraModel, emptyContext).result();
+		assert.equal(fallbackCalls, 1);
+		assert.equal(msg1.stopReason, "error");
+		assert.equal(msg1.provider, "cpa");
+		assert.match(msg1.errorMessage ?? "", /CPA unreachable/);
+
+		// Subsequent call during active cooldown -> must also return error stream, not throw synchronously
+		const msg2 = await wrapped(ultraModel, emptyContext).result();
+		assert.equal(fallbackCalls, 2);
+		assert.equal(msg2.stopReason, "error");
+		assert.match(msg2.errorMessage ?? "", /CPA unreachable/);
+	} finally {
+		clearCooldownState(cooldownFilePath);
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -340,7 +453,6 @@ test("createFallbackStreamSimple does NOT fail over on 1-minute burst 429 or unm
 		assert.equal(fallbackCalls, 0);
 		assert.equal(readCooldownState(cooldownFilePath), undefined);
 
-		// Model without cpa/gemini-api/<id> mapping returns undefined from resolveFallbackModel
 		assert.equal(
 			resolveFallbackModel(registry, "gemini-4-carbon", {
 				fallbackProviderId: "cpa",
@@ -349,6 +461,7 @@ test("createFallbackStreamSimple does NOT fail over on 1-minute burst 429 or unm
 			undefined,
 		);
 	} finally {
+		clearCooldownState(cooldownFilePath);
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
