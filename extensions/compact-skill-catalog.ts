@@ -12,7 +12,9 @@ export default function compactSkillCatalog(pi: ExtensionAPI) {
     description: "Show a shared skill path once, with one line per visible skill",
   });
 
+  const replacements = new Map<string, string>();
   pi.on("before_agent_start", ({ systemPromptOptions: options }) => {
+    replacements.clear();
     if (pi.getFlag(flag) !== true || !options?.sections || options.forceSystemPrompt !== undefined) return;
     if (Object.hasOwn(options.sections, "skills")) return;
 
@@ -28,20 +30,33 @@ export default function compactSkillCatalog(pi: ExtensionAPI) {
       if (filePath !== join(root, name, "SKILL.md")) return;
     }
 
-    const readers = ["read", "bash"] as const;
-    const active = readers.filter((name) => options.selectedTools.includes(name));
-    if (!active.length) return;
-    const reader = active.find((name) => !options.hiddenTools.includes(name)) ?? "indirect";
-    const native = formatSkillsForPrompt(visible, reader).trim();
-    const start = native.indexOf("<available_skills>");
-    if (start < 0 || !native.endsWith("</available_skills>")) return;
-
-    const compact = [
-      native.slice(0, start) + `Skill files: ${escapeText(join(root, "{name}", "SKILL.md"))}`,
+    const catalog = [
+      `Skill files: ${escapeText(join(root, "{name}", "SKILL.md"))}`,
       "<available_skills>",
       ...visible.map(({ name, description }) => `${name}: ${escapeText(description)}`),
       "</available_skills>",
     ].join("\n");
-    if (compact.length < native.length) options.sections.skills = compact;
+    // Pi finalizes readers after this hook and may change them between requests.
+    // Match only the exact native sections, keeping each one's own reader hint.
+    for (const reader of ["read", "bash", "indirect"] as const) {
+      const native = formatSkillsForPrompt(visible, reader).trim();
+      const start = native.indexOf("<available_skills>");
+      if (start < 0 || !native.endsWith("</available_skills>")) continue;
+      const compact = native.slice(0, start) + catalog;
+      if (compact.length < native.length) {
+        replacements.set(`<skills>\n${native}\n</skills>`, `<skills>\n${compact}\n</skills>`);
+      }
+    }
+  });
+
+  pi.on("context_with_system", ({ messages }) => {
+    if (!replacements.size) return;
+    // Transform the request copy, not the persisted transcript. Keep removals (null)
+    // and patches belonging to other catalogs or extensions unchanged.
+    for (const message of messages) {
+      if (message.role !== "system" || !message.sections?.skills) continue;
+      const compact = replacements.get(message.sections.skills);
+      if (compact) message.sections.skills = compact;
+    }
   });
 }

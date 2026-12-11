@@ -104,7 +104,7 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 
 Pass `--compact-skill-catalog` to list each visible skill as `name: description` under a single absolute `…/{name}/SKILL.md` path pattern. Omit the flag for Pi's default prompt. This changes only the structured skills section for the run, not discovery, files, manual `/skill:name` commands or tool access. It does not force the model to read a skill.
 
-The extension keeps Pi's catalog if a visible file does not match the shared pattern (including mixed roots and standalone Markdown), an entry needs multiple lines, or the result would not be shorter. It respects hidden skills, the active reader and an existing section override. Load it after extensions that change the skills or available readers.
+The extension keeps Pi's catalog if a visible file does not match the shared pattern (including mixed roots and standalone Markdown), an entry needs multiple lines, or the result would not be shorter. It matches Pi's rendered skills section on each model request, including reader changes between turns. Hidden skills, custom sections, and the saved transcript stay untouched. Load it after extensions that change the skill list.
 
 ## Permission gate
 
