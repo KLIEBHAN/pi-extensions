@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, test } from "node:test";
+import { discoverAndLoadExtensions, ExtensionRunner, ModelRegistry, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+
+// Exercise Pi's actual preflight dispatch without ever starting a shell.
+const dir = mkdtempSync(join(tmpdir(), "pi-gate-"));
+after(() => rmSync(dir, { recursive: true, force: true }));
+const loaded = await discoverAndLoadExtensions([resolve("extensions/permission-gate.ts")], dir, dir);
+assert.deepEqual(loaded.errors, []);
+assert.equal(loaded.extensions.length, 1);
+
+const models = new ModelRegistry(await ModelRuntime.create({
+  authPath: join(dir, "auth.json"), modelsPath: null, modelsStorePath: join(dir, "models"), refreshOnCreate: false,
+}));
+
+function gate(approve?: boolean) {
+  const runner = new ExtensionRunner(loaded.extensions, loaded.runtime, dir, SessionManager.inMemory(dir), models);
+  const prompts: string[] = [];
+  if (approve !== undefined) {
+    runner.setUIContext({ ...runner.getUIContext(), confirm: async (_title, message) => {
+      prompts.push(message);
+      return approve;
+    } }, "rpc");
+  }
+  return {
+    prompts,
+    check: (command: string) => runner.emitToolCall({
+      type: "tool_call", toolCallId: "test", toolName: "bash", input: { command },
+    }),
+  };
+}
+
+test("stash changes and broad process matches cannot be approved, even later in a chain", async () => {
+  const { check, prompts } = gate(true);
+  for (const command of [
+    "git stash", "git stash push -u", "git stash pop", "git stash drop", "git stash clear",
+    "git -C 'my repo' -c color.ui=false stash save", "git stash>/dev/null",
+    "echo ready && env GIT_DIR=.git /usr/bin/git\tstash", "if true; then git stash; fi",
+    "git reset --hard; sudo -u user pkill -9 -f worker", "pkill -if worker", "pkill --full worker",
+    "true | /usr/bin/killall worker", "# comment\ncommand killall worker", "(git \\\nstash)",
+    "bash -lc 'git stash'", "sh -c 'sudo killall worker'", "echo $(git stash)",
+  ]) {
+    assert.equal((await check(command))?.block, true, command);
+  }
+  assert.deepEqual(prompts, []);
+});
+
+test("read-only stash inspection, quoted text and unrelated arguments pass", async () => {
+  const { check, prompts } = gate(false);
+  for (const command of [
+    "git stash list", "git stash show -p", "git stash --help", "git reset --soft HEAD~",
+    "git reset -- --hard", "git log --grep=stash", "echo 'git stash; killall worker'",
+    "rg 'pkill -f' .", "git status # killall", "git add killall", "kill 123", "pkill -x example",
+    "pkill -- -f", "killall-helper", "git stash-lint", "echo 'not a command'",
+  ]) {
+    assert.equal(await check(command), undefined, command);
+  }
+  assert.deepEqual(prompts, []);
+});
+
+test("hard reset and existing patterns require affirmative consent for the whole command", async () => {
+  for (const command of [
+    "git reset --hard", "git -C repo reset -q --hard HEAD", "git reset --hard>out",
+    "bash -c 'git reset --hard'", "ssh host 'git reset --hard'", "sudo whoami", "git clean -fd", "rm -rf cache", "dd if=file", "mkfs",
+  ]) {
+    assert.equal((await gate().check(command))?.block, true, command);
+    assert.equal((await gate(false).check(command))?.block, true, command);
+    const { check, prompts } = gate(true);
+    assert.equal(await check(command), undefined, command);
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].endsWith(command));
+  }
+});
+
+test("never approves a hidden suffix", async () => {
+  const { check, prompts } = gate(true);
+  assert.equal(await check("git reset --hard".padEnd(2000)), undefined);
+  assert.equal((await check("git reset --hard".padStart(2001)))?.block, true);
+  assert.equal(prompts.length, 1);
+});

@@ -88,7 +88,7 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 | `hello.ts` | Minimal custom tool example | `pi -e ./extensions/hello.ts` |
 | `notify.ts` | Adds `/notify` for lightweight in-app notifications | `/notify build finished` |
 | `copy-prompt.ts` | Adds `Alt+C` / `Ctrl+Alt+C` to copy the current prompt draft to the system clipboard, including a macOS `Option+C` fallback | `pi -e ./extensions/copy-prompt.ts` |
-| `permission-gate.ts` | Asks for confirmation before dangerous bash commands | `pi -e ./extensions/permission-gate.ts` |
+| `permission-gate.ts` | [Blocks broad process kills and stash changes, confirms destructive commands](#permission-gate) | `pi -e ./extensions/permission-gate.ts` |
 | `ask-user-question.ts` | Adds the `ask_user_question` tool: structured single- or multi-select questions with an "Other" free-text answer, shown as question cards in T3 Code | `pi -e ./extensions/ask-user-question.ts` |
 | `google-ai-ultra-fallback.ts` | Fails over `google-ai-ultra` monthly-allowance 429 responses in-turn to `cpa/gemini-api/<model>` and shares a cooldown file across Pi processes | `pi -e ./extensions/google-ai-ultra-fallback.ts` |
 | `auto-mode/` | Controller-driven autonomous improvement loop that keeps iterating with transparent follow-up prompts | `/auto on --iterations 8 improve onboarding robustness` |
@@ -97,6 +97,15 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 | `ralphy-loop/` | Repeats the same task with autonomous prompts, AI completion verification, and per-iteration context pruning | `/ralphy-loop 5 harden edge cases` |
 | `session-name.ts` | Adds `/session-name <name>` to label the current session | `/session-name auth-refactor` |
 | `terminal-bench.ts` | Migrated from `feat/terminal-bench-optimizations`; adds Terminal-Bench prompt rules, tmux tools, environment bootstrapping, and completion verification | `pi -e ./extensions/terminal-bench.ts --terminal-bench` |
+
+## Permission gate
+
+Load `pi -e ./extensions/permission-gate.ts` to check the agent's `bash` tool before execution. A single blocked command stops the whole call, even if another command would only need confirmation.
+
+- **Block:** `git stash` changes (use a patch or WIP commit), `killall` and `pkill -f` / `--full` (verify the PID first). `git stash list` and `git stash show` remain available.
+- **Confirm:** `git reset --hard` (including Git options). The original substring checks still match even in quoted text: `git reset --hard`, `sudo `, `rm -rf`, `git clean -fd`, `mkfs` and `dd if=`. Without UI, on cancellation, or above 2,000 characters, the gate blocks rather than authorizing an unseen command.
+
+This is an accident guard, not a sandbox. It recognizes literal shell commands, including common command chains and `sh -c` forms. It does not interpret arbitrary shell syntax, expansions, aliases, remote scripts or files. It does not intercept manual `!` commands or other tools.
 
 ## Included themes
 
