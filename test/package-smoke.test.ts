@@ -120,6 +120,7 @@ test("packed collection installs cleanly and is discovered by the supported Pi v
     assert.deepEqual(loadedPaths, [
       "extensions/ask-user-question.ts",
       "extensions/auto-mode/index.ts",
+      "extensions/compact-skill-catalog.ts",
       "extensions/copy-prompt.ts",
       "extensions/google-ai-ultra-fallback.ts",
       "extensions/hello.ts",
