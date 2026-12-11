@@ -105,7 +105,7 @@ Load `pi -e ./extensions/permission-gate.ts` to check the agent's `bash` tool be
 - **Block:** `git stash` changes (use a patch or WIP commit), `killall` and `pkill -f` / `--full` (verify the PID first). `git stash list` and `git stash show` remain available.
 - **Confirm:** `git reset --hard` (including Git options). The original substring checks still match even in quoted text: `git reset --hard`, `sudo `, `rm -rf`, `git clean -fd`, `mkfs` and `dd if=`. Without UI, on cancellation, or above 2,000 characters, the gate blocks rather than authorizing an unseen command.
 
-This is an accident guard, not a sandbox. It recognizes literal shell commands, including common command chains and `sh -c` forms. It does not interpret arbitrary shell syntax, expansions, aliases, remote scripts or files. It does not intercept manual `!` commands or other tools.
+This is an accident guard, not a sandbox. It recognizes literal shell commands, including common command chains and `sh -c` forms. It blocks more than four nested shell or `env -S` strings. It does not interpret arbitrary shell syntax, expansions, aliases, remote scripts or files. It does not intercept manual `!` commands or other tools.
 
 ## Included themes
 

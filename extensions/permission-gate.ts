@@ -29,13 +29,23 @@ function* commands(source: string): Generator<string[]> {
   if (words.length) yield words;
 }
 
-type Risk = "stash" | "process" | "reset";
+const wrapperOptions = new Map<string, string[]>([
+  ["command", []], ["exec", ["-a"]], ["nohup", []],
+  ["time", ["-f", "--format", "-o", "--output"]],
+  ["timeout", ["-s", "--signal", "-k", "--kill-after"]],
+  ["env", ["-u", "-C", "--unset", "--chdir"]],
+  ["sudo", ["-u", "-g", "-h", "-C", "-p", "-D", "-R", "-T", "-r", "-t", "-U", "--prompt", "--user",
+    "--group", "--host", "--chdir", "--chroot", "--close-from", "--command-timeout", "--role", "--type", "--other-user"]],
+]);
+
+type Risk = "stash" | "process" | "reset" | "nested";
 
 function checkSource(source: string, depth = 0): Risk | undefined {
+  if (depth > 4) return "nested";
   let confirmation: Risk | undefined;
   for (const words of commands(source)) {
     const risk = checkCommand(words, depth);
-    if (risk === "stash" || risk === "process") return risk;
+    if (risk && risk !== "reset") return risk;
     if (risk) confirmation = risk;
   }
   return confirmation;
@@ -45,21 +55,27 @@ function checkCommand(words: string[], depth: number): Risk | undefined {
   let i = 0;
   while (i < words.length) {
     const word = words[i++];
-    const name = word.split("/").at(-1);
+    const name = word.slice(word.lastIndexOf("/") + 1);
     if (/^[A-Za-z_]\w*=/.test(word) || /^(?:if|then|elif|else|while|until|do|!|\{)$/.test(word)) continue;
-    if (name === "sudo" || name === "env" || name === "command" || name === "exec") {
+    const operands = wrapperOptions.get(name);
+    if (operands) {
       while (words[i]?.startsWith("-")) {
         const option = words[i++];
-        if (name === "sudo" && ["-u", "-g", "-h", "-C", "-p", "--prompt", "--user", "--group"].includes(option)) i++;
-        if (name === "env" && ["-u", "-C", "--unset", "--chdir"].includes(option)) i++;
+        if (option === "--") break;
+        if (name === "env" && (option.startsWith("-S") || option.startsWith("--split-string"))) {
+          const split = option.replace(/^(?:-S|--split-string=?)/, "") || words[i++] || "";
+          return checkSource([split, ...words.slice(i)].join(" "), depth + 1);
+        }
+        if (operands.includes(option)) i++;
       }
+      if (name === "timeout") i++; // duration
       continue;
     }
     if (name === "sh" || name === "bash" || name === "zsh") {
       while (words[i]?.startsWith("-")) {
         const option = words[i++];
         if (/^-[a-zA-Z]*c/.test(option) && words[i]) {
-          return depth < 4 ? checkSource(words[i], depth + 1) : undefined;
+          return checkSource(words[i], depth + 1);
         }
         if (/^-[a-zA-Z]*[oO]$/.test(option) || option === "--rcfile") i++;
       }
@@ -67,7 +83,7 @@ function checkCommand(words: string[], depth: number): Risk | undefined {
     if (name === "killall") return "process";
     if (name === "pkill") {
       for (; i < words.length && words[i] !== "--"; i++) {
-        if (words[i] === "--full" || /^-[a-zA-Z]*f/.test(words[i])) return "process";
+        if (/^(?:--fu(?:l|ll)?$|-[a-zA-Z]*f)/.test(words[i])) return "process";
       }
     }
     if (name === "git") {
@@ -78,7 +94,7 @@ function checkCommand(words: string[], depth: number): Risk | undefined {
       if (action === "stash" && !["list", "show", "-h", "--help"].includes(words[i])) return "stash";
       if (action === "reset") {
         for (; i < words.length && words[i] !== "--"; i++) {
-          if (words[i] === "--hard") return "reset";
+          if (/^--ha(?:r|rd)?$/.test(words[i])) return "reset";
         }
       }
     }
@@ -91,6 +107,9 @@ export default function (pi: ExtensionAPI) {
     if (!isToolCallEventType("bash", event)) return;
     const { command } = event.input;
     const risk = checkSource(command);
+    if (risk === "nested") {
+      return { block: true, reason: "Too many nested commands to inspect. Submit the inner step separately." };
+    }
     if (risk === "stash") {
       return { block: true, reason: "Shared git stash: use a patch or WIP commit instead." };
     }

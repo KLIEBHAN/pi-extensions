@@ -36,6 +36,9 @@ function gate(approve?: boolean) {
 test("stash changes and broad process matches cannot be approved, even later in a chain", async () => {
   const { check, prompts } = gate(true);
   for (const command of [
+    "time git stash", "timeout -k 2 10s nohup killall worker", "sudo -D /tmp git stash",
+    "sudo --chdir /tmp git stash", "pkill --ful worker", "env -S 'git stash'", "env --split-string=git stash",
+    "git -C/repo stash", "git --git-dir=/repo stash", "echo foo#bar; git stash",
     "git stash", "git stash push -u", "git stash pop", "git stash drop", "git stash clear",
     "git -C 'my repo' -c color.ui=false stash save", "git stash>/dev/null",
     "echo ready && env GIT_DIR=.git /usr/bin/git\tstash", "if true; then git stash; fi",
@@ -68,7 +71,7 @@ test("read-only stash inspection, quoted text and unrelated arguments pass", asy
 
 test("hard reset and existing patterns require affirmative consent for the whole command", async () => {
   for (const command of [
-    "git reset --hard", "git -C repo reset -q --hard HEAD", "git reset --hard>out",
+    "git reset --har", "git reset --hard", "git -C repo reset -q --hard HEAD", "git reset --hard>out",
     "bash -euo pipefail -c 'git -C repo reset --hard'",
     "bash -c 'git reset --hard'", "ssh host 'git reset --hard'", "sudo whoami", "git clean -fd", "rm -rf cache", "dd if=file", "mkfs",
   ]) {
@@ -79,6 +82,12 @@ test("hard reset and existing patterns require affirmative consent for the whole
     assert.equal(prompts.length, 1);
     assert.ok(prompts[0].endsWith(command));
   }
+});
+
+test("excessive shell nesting fails closed", async () => {
+  let command = "git stash";
+  for (let i = 0; i < 5; i++) command = `sh -c '${command.replaceAll("'", "'\\''")}'`;
+  assert.match((await gate(true).check(command))?.reason ?? "", /nested/);
 });
 
 test("never approves a hidden suffix", async () => {
