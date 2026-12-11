@@ -122,6 +122,10 @@ function parseMultiSelectAnswer(raw: string, options: readonly QuestionOption[])
 /**
  * Exposes `ask_user_question` for Pi over RPC/TUI using the dialog wire format that
  * T3 Code's Pi adapter upgrades into native interactive question cards.
+ *
+ * Deployment: `~/.pi/agent/extensions/ask-user-question.ts` stays a symlink to this file.
+ * Keep `{ signal }` on every `ctx.ui.*` dialog and `""` as placeholder on the Other follow-up.
+ * Verify protocol changes with `npm run test:package` plus a live Other reply in a Pi thread.
  */
 export default function askUserQuestionExtension(pi: ExtensionAPI) {
 	pi.registerTool({
