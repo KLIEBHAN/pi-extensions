@@ -42,6 +42,9 @@ test("stash changes and broad process matches cannot be approved, even later in 
     "git reset --hard; sudo -u user pkill -9 -f worker", "pkill -if worker", "pkill --full worker",
     "true | /usr/bin/killall worker", "# comment\ncommand killall worker", "(git \\\nstash)",
     "bash -lc 'git stash'", "sh -c 'sudo killall worker'", "echo $(git stash)",
+    "bash -euo pipefail -c 'git stash push -u'", "sudo -S -p '' killall node < \"$file\"",
+    "bash <<'EOF'\ngit stash push -u\nEOF", "cat <<'EOF'\nnotes\nEOF\nkillall worker",
+    "cat <<'EOF' | bash\nkillall worker\nEOF", "sudo --prompt '' pkill -f worker",
   ]) {
     assert.equal((await check(command))?.block, true, command);
   }
@@ -55,6 +58,8 @@ test("read-only stash inspection, quoted text and unrelated arguments pass", asy
     "git reset -- --hard", "git log --grep=stash", "echo 'git stash; killall worker'",
     "rg 'pkill -f' .", "git status # killall", "git add killall", "kill 123", "pkill -x example",
     "pkill -- -f", "killall-helper", "git stash-lint", "echo 'not a command'",
+    "cat <<'EOF'\ngit stash push -u\nEOF", "bash -euo pipefail -c 'git stash list'",
+    "cat <<\"END\"\nkillall worker\nEND\ngit status",
   ]) {
     assert.equal(await check(command), undefined, command);
   }
@@ -64,6 +69,7 @@ test("read-only stash inspection, quoted text and unrelated arguments pass", asy
 test("hard reset and existing patterns require affirmative consent for the whole command", async () => {
   for (const command of [
     "git reset --hard", "git -C repo reset -q --hard HEAD", "git reset --hard>out",
+    "bash -euo pipefail -c 'git -C repo reset --hard'",
     "bash -c 'git reset --hard'", "ssh host 'git reset --hard'", "sudo whoami", "git clean -fd", "rm -rf cache", "dd if=file", "mkfs",
   ]) {
     assert.equal((await gate().check(command))?.block, true, command);

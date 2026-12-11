@@ -10,7 +10,10 @@ function* commands(source: string): Generator<string[]> {
   const tokens = /#[^\n]*|[;|&()\n`]|\d*(?:>>?|<<?)&?|(?:[^\s;|&()'"`\\<>]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g;
   let words: string[] = [];
   let redirect = false;
-  for (const [token] of source.replaceAll("\\\n", "").matchAll(tokens)) {
+  // Only a standalone cat with a quoted delimiter is unambiguously data here.
+  // In particular, keep inspecting shell heredocs and pipelines into a shell.
+  const script = source.replace(/^([ \t]*cat[ \t]+<<[ \t]*(['"])(\w+)\2[ \t]*\n)[\s\S]*?^\3$/gm, "$1$3");
+  for (const [token] of script.replaceAll("\\\n", "").matchAll(tokens)) {
     if (token.startsWith("#")) continue;
     if (/^\d*[<>]/.test(token)) {
       redirect = true;
@@ -47,15 +50,18 @@ function checkCommand(words: string[], depth: number): Risk | undefined {
     if (name === "sudo" || name === "env" || name === "command" || name === "exec") {
       while (words[i]?.startsWith("-")) {
         const option = words[i++];
-        if (["-u", "-g", "-h", "-C", "--user", "--group"].includes(option)) i++;
+        if (name === "sudo" && ["-u", "-g", "-h", "-C", "-p", "--prompt", "--user", "--group"].includes(option)) i++;
+        if (name === "env" && ["-u", "-C", "--unset", "--chdir"].includes(option)) i++;
       }
       continue;
     }
     if (name === "sh" || name === "bash" || name === "zsh") {
       while (words[i]?.startsWith("-")) {
-        if (/^-[a-zA-Z]*c/.test(words[i++]) && words[i]) {
+        const option = words[i++];
+        if (/^-[a-zA-Z]*c/.test(option) && words[i]) {
           return depth < 4 ? checkSource(words[i], depth + 1) : undefined;
         }
+        if (/^-[a-zA-Z]*[oO]$/.test(option) || option === "--rcfile") i++;
       }
     }
     if (name === "killall") return "process";
