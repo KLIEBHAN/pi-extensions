@@ -37,6 +37,13 @@ test("stash changes and broad process matches cannot be approved, even later in 
   const { check, prompts } = gate(true);
   for (const command of [
     "time git stash", "timeout -k 2 10s nohup killall worker", "sudo -D /tmp git stash",
+    "command -v killall && killall worker", "command -p killall worker",
+    "sudo -nu root killall worker", "sudo -nuroot killall worker", "sudo --user=root killall worker",
+    "env -S 'sh -c' 'git stash drop'", "env --split-string='sh -c' 'git stash drop'",
+    "env -iS 'bash -c' 'killall worker'", "env -S '-u VAR git' stash push",
+    "bash -c -o pipefail 'git stash drop'", "bash -co pipefail 'git stash drop'",
+    "bash -oc pipefail 'git stash drop'", "bash --init-file /dev/null -c 'git stash drop'",
+    "bash --rcfile /dev/null -c -- 'git stash drop'", "bash -c +o pipefail 'killall worker'",
     "sudo --chdir /tmp git stash", "pkill --ful worker", "env -S 'git stash'", "env --split-string=git stash",
     "git -C/repo stash", "git --git-dir=/repo stash", "echo foo#bar; git stash",
     "git stash", "git stash push -u", "git stash pop", "git stash drop", "git stash clear",
@@ -57,6 +64,9 @@ test("stash changes and broad process matches cannot be approved, even later in 
 test("read-only stash inspection, quoted text and unrelated arguments pass", async () => {
   const { check, prompts } = gate(false);
   for (const command of [
+    "command -v killall", "command -V killall", "command -pv killall && git status",
+    "env -S 'sh -c' 'git stash list'", "env -S printf 'text; killall worker'",
+    "bash -c -o pipefail 'git stash show'", "bash --init-file /dev/null -c 'echo ok'",
     "git stash list", "git stash show -p", "git stash --help", "git reset --soft HEAD~",
     "git reset -- --hard", "git log --grep=stash", "echo 'git stash; killall worker'",
     "rg 'pkill -f' .", "git status # killall", "git add killall", "kill 123", "pkill -x example",
@@ -72,7 +82,7 @@ test("read-only stash inspection, quoted text and unrelated arguments pass", asy
 test("hard reset and existing patterns require affirmative consent for the whole command", async () => {
   for (const command of [
     "git reset --har", "git reset --hard", "git -C repo reset -q --hard HEAD", "git reset --hard>out",
-    "bash -euo pipefail -c 'git -C repo reset --hard'",
+    "bash -euo pipefail -c 'git -C repo reset --hard'", "env -S 'sh -c' 'git -C repo reset --hard'",
     "bash -c 'git reset --hard'", "ssh host 'git reset --hard'", "sudo whoami", "git clean -fd", "rm -rf cache", "dd if=file", "mkfs",
   ]) {
     assert.equal((await gate().check(command))?.block, true, command);

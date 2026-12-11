@@ -33,7 +33,7 @@ const wrapperOptions = new Map<string, string[]>([
   ["command", []], ["exec", ["-a"]], ["nohup", []],
   ["time", ["-f", "--format", "-o", "--output"]],
   ["timeout", ["-s", "--signal", "-k", "--kill-after"]],
-  ["env", ["-u", "-C", "--unset", "--chdir"]],
+  ["env", ["-u", "-C", "--unset", "--chdir", "-S", "--split-string"]],
   ["sudo", ["-u", "-g", "-h", "-C", "-p", "-D", "-R", "-T", "-r", "-t", "-U", "--prompt", "--user",
     "--group", "--host", "--chdir", "--chroot", "--close-from", "--command-timeout", "--role", "--type", "--other-user"]],
 ]);
@@ -41,7 +41,6 @@ const wrapperOptions = new Map<string, string[]>([
 type Risk = "stash" | "process" | "reset" | "nested";
 
 function checkSource(source: string, depth = 0): Risk | undefined {
-  if (depth > 4) return "nested";
   let confirmation: Risk | undefined;
   for (const words of commands(source)) {
     const risk = checkCommand(words, depth);
@@ -52,6 +51,7 @@ function checkSource(source: string, depth = 0): Risk | undefined {
 }
 
 function checkCommand(words: string[], depth: number): Risk | undefined {
+  if (depth > 4) return "nested";
   let i = 0;
   while (i < words.length) {
     const word = words[i++];
@@ -62,23 +62,44 @@ function checkCommand(words: string[], depth: number): Risk | undefined {
       while (words[i]?.startsWith("-")) {
         const option = words[i++];
         if (option === "--") break;
-        if (name === "env" && (option.startsWith("-S") || option.startsWith("--split-string"))) {
-          const split = option.replace(/^(?:-S|--split-string=?)/, "") || words[i++] || "";
-          return checkSource([split, ...words.slice(i)].join(" "), depth + 1);
+        if (name === "command" && /^-p*[vV]/.test(option)) return;
+        let key: string;
+        let value: string;
+        if (option.startsWith("--")) {
+          key = option.split("=", 1)[0];
+          if (!operands.includes(key)) continue;
+          value = option === key ? words[i++] : option.slice(key.length + 1);
+        } else {
+          // The first short option taking a value ends the cluster (-nu root, -nuroot).
+          const flag = [...option].find((letter) => operands.includes(`-${letter}`));
+          if (!flag) continue;
+          key = `-${flag}`;
+          value = option.slice(option.indexOf(flag) + 1) || words[i++];
         }
-        if (operands.includes(option)) i++;
+        if (name === "env" && (key === "-S" || key === "--split-string")) {
+          // Only the split string is re-tokenized. In particular, keep the script after sh -c intact.
+          const split = [...commands(value ?? "")].flat();
+          return checkCommand(["env", ...split, ...words.slice(i)], depth + 1);
+        }
       }
       if (name === "timeout") i++; // duration
       continue;
     }
     if (name === "sh" || name === "bash" || name === "zsh") {
-      while (words[i]?.startsWith("-")) {
+      let hasCommand = false;
+      while (/^[-+]./.test(words[i] ?? "")) {
         const option = words[i++];
-        if (/^-[a-zA-Z]*c/.test(option) && words[i]) {
-          return checkSource(words[i], depth + 1);
+        if (option === "--") break;
+        if (option.startsWith("--")) {
+          if (option === "--rcfile" || option === "--init-file") i++;
+          continue;
         }
-        if (/^-[a-zA-Z]*[oO]$/.test(option) || option === "--rcfile") i++;
+        if (option.includes("c")) hasCommand = option.startsWith("-");
+        for (const flag of option) {
+          if (flag === "o" || flag === "O") i++;
+        }
       }
+      if (hasCommand && words[i]) return checkSource(words[i], depth + 1);
     }
     if (name === "killall") return "process";
     if (name === "pkill") {
