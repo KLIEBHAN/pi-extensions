@@ -12,6 +12,7 @@ Load an individual extension from the repository:
 pi -e ./extensions/hello.ts
 pi -e ./extensions/notify.ts
 pi -e ./extensions/copy-prompt.ts
+pi -e ./extensions/compact-skill-catalog.ts --compact-skill-catalog
 pi -e ./extensions/permission-gate.ts
 pi -e ./extensions/auto-mode --auto-goal "improve onboarding robustness"
 pi -e ./extensions/prompt-autocomplete --prompt-autocomplete
@@ -88,6 +89,7 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 | `hello.ts` | Minimal custom tool example | `pi -e ./extensions/hello.ts` |
 | `notify.ts` | Adds `/notify` for lightweight in-app notifications | `/notify build finished` |
 | `copy-prompt.ts` | Adds `Alt+C` / `Ctrl+Alt+C` to copy the current prompt draft to the system clipboard, including a macOS `Option+C` fallback | `pi -e ./extensions/copy-prompt.ts` |
+| `compact-skill-catalog.ts` | [Lists skills under one shared path](#compact-skill-catalog) (opt-in) | `pi -e ./extensions/compact-skill-catalog.ts --compact-skill-catalog` |
 | `permission-gate.ts` | [Blocks broad process kills and stash changes, confirms destructive commands](#permission-gate) | `pi -e ./extensions/permission-gate.ts` |
 | `ask-user-question.ts` | Adds the `ask_user_question` tool: structured single- or multi-select questions with an "Other" free-text answer, shown as question cards in T3 Code | `pi -e ./extensions/ask-user-question.ts` |
 | `google-ai-ultra-fallback.ts` | Fails over `google-ai-ultra` monthly-allowance 429 responses in-turn to `cpa/gemini-api/<model>` and shares a cooldown file across Pi processes | `pi -e ./extensions/google-ai-ultra-fallback.ts` |
@@ -97,6 +99,12 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 | `ralphy-loop/` | Repeats the same task with autonomous prompts, AI completion verification, and per-iteration context pruning | `/ralphy-loop 5 harden edge cases` |
 | `session-name.ts` | Adds `/session-name <name>` to label the current session | `/session-name auth-refactor` |
 | `terminal-bench.ts` | Migrated from `feat/terminal-bench-optimizations`; adds Terminal-Bench prompt rules, tmux tools, environment bootstrapping, and completion verification | `pi -e ./extensions/terminal-bench.ts --terminal-bench` |
+
+## Compact skill catalog
+
+Pass `--compact-skill-catalog` to list each visible skill as `name: description` under a single absolute `…/{name}/SKILL.md` path pattern. Omit the flag for Pi's default prompt. This changes only the structured skills section for the run, not discovery, files, manual `/skill:name` commands or tool access. It does not force the model to read a skill.
+
+The extension keeps Pi's catalog if a visible file does not match the shared pattern (including mixed roots and standalone Markdown), an entry needs multiple lines, or the result would not be shorter. It matches Pi's rendered skills section on each model request, including reader changes between turns. Hidden skills, custom sections, and the saved transcript stay untouched. Load it after extensions that change the skill list.
 
 ## Permission gate
 
@@ -575,6 +583,7 @@ pi-extensions/
 │   │   └── system-prompt.template.md
 │   ├── hello.ts
 │   ├── notify.ts
+│   ├── compact-skill-catalog.ts
 │   ├── copy-prompt.ts
 │   ├── permission-gate.ts
 │   ├── prompt-autocomplete/
