@@ -185,4 +185,13 @@ test("lockfile excludes the resolved brace-expansion and protobufjs advisory ran
     [],
     "package-lock.json must not contain versions affected by GHSA-37g9-w4hg-h9qr",
   );
+
+  const vulnerableSemver = lockedVersions("semver").filter(([, version]) =>
+    compareVersions(version, "7.0.0") >= 0 && compareVersions(version, "7.8.5") <= 0
+  );
+  assert.deepEqual(
+    vulnerableSemver,
+    [],
+    "package-lock.json must not contain versions affected by GHSA-rfgr-cjwv-66j6",
+  );
 });

@@ -121,6 +121,7 @@ test("packed collection installs cleanly and is discovered by the supported Pi v
       "extensions/ask-user-question.ts",
       "extensions/auto-mode/index.ts",
       "extensions/compact-skill-catalog.ts",
+      "extensions/image-budget.ts",
       "extensions/copy-prompt.ts",
       "extensions/google-ai-ultra-fallback.ts",
       "extensions/hello.ts",

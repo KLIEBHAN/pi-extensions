@@ -90,6 +90,7 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 | `notify.ts` | Adds `/notify` for lightweight in-app notifications | `/notify build finished` |
 | `copy-prompt.ts` | Adds `Alt+C` / `Ctrl+Alt+C` to copy the current prompt draft to the system clipboard, including a macOS `Option+C` fallback | `pi -e ./extensions/copy-prompt.ts` |
 | `compact-skill-catalog.ts` | [Lists skills under one shared path](#compact-skill-catalog) (opt-in) | `pi -e ./extensions/compact-skill-catalog.ts --compact-skill-catalog` |
+| `image-budget.ts` | [Leaves older screenshots out of model requests](#image-budget) (opt-in) | `pi -e ./extensions/image-budget.ts --image-budget` |
 | `permission-gate.ts` | [Blocks broad process kills and stash changes, confirms destructive commands](#permission-gate) | `pi -e ./extensions/permission-gate.ts` |
 | `ask-user-question.ts` | Adds the `ask_user_question` tool: structured single- or multi-select questions with an "Other" free-text answer, shown as question cards in T3 Code | `pi -e ./extensions/ask-user-question.ts` |
 | `google-ai-ultra-fallback.ts` | Fails over `google-ai-ultra` monthly-allowance 429 responses in-turn to `cpa/gemini-api/<model>` and shares a cooldown file across Pi processes | `pi -e ./extensions/google-ai-ultra-fallback.ts` |
@@ -105,6 +106,12 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 Pass `--compact-skill-catalog` to list each visible skill as `name: description` under a single absolute `…/{name}/SKILL.md` path pattern. Omit the flag for Pi's default prompt. This changes only the structured skills section for the run, not discovery, files, manual `/skill:name` commands or tool access. It does not force the model to read a skill.
 
 The extension keeps Pi's catalog if a visible file does not match the shared pattern (including mixed roots and standalone Markdown), an entry needs multiple lines, or the result would not be shorter. It matches Pi's rendered skills section on each model request, including reader changes between turns. Hidden skills, custom sections, and the saved transcript stay untouched. Load it after extensions that change the skill list.
+
+## Image budget
+
+Agents that check their work with screenshots resend every earlier one with each model call, which can reach 30 MB per request. Pass `--image-budget` to replace the oldest images from tool results with a short note once they exceed 6 MB together. The newest ones up to 2 MB stay, at least three. Images from your own messages, images the model has not seen yet and the saved transcript stay untouched.
+
+Trimming happens in batches because every change to earlier messages invalidates the prompt cache from that point. Keeping a sliding window of the last few images instead would break it with every new screenshot.
 
 ## Permission gate
 
@@ -584,6 +591,7 @@ pi-extensions/
 │   ├── hello.ts
 │   ├── notify.ts
 │   ├── compact-skill-catalog.ts
+│   ├── image-budget.ts
 │   ├── copy-prompt.ts
 │   ├── permission-gate.ts
 │   ├── prompt-autocomplete/
