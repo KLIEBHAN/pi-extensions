@@ -109,7 +109,7 @@ The extension keeps Pi's catalog if a visible file does not match the shared pat
 
 ## Image budget
 
-Agents that check their work with screenshots resend every earlier one with each model call, which can reach 30 MB per request. Pass `--image-budget` to replace the oldest images from tool results with a short note once they exceed 6 MB together. The newest ones up to 2 MB stay, at least three. Images from your own messages, images the model has not seen yet and the saved transcript stay untouched.
+Agents that check their work with screenshots resend every earlier one with each model call, which can reach 30 MB per request. Pass `--image-budget` to replace the oldest images from tool results with a short note once that saves at least 4 MB. The newest ones up to 2 MB stay, at least three. Images from your own messages, images the model has not seen yet and the saved transcript stay untouched.
 
 Trimming happens in batches because every change to earlier messages invalidates the prompt cache from that point. Keeping a sliding window of the last few images instead would break it with every new screenshot.
 
