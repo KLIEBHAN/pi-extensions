@@ -19,6 +19,7 @@ pi -e ./extensions/prompt-autocomplete --prompt-autocomplete
 pi -e ./extensions/review-cycle
 pi -e ./extensions/ralphy-loop
 pi -e ./extensions/session-name.ts
+pi -e ./extensions/t3-compaction-reminder.ts --t3-compaction-reminder
 pi -e ./extensions/terminal-bench.ts --terminal-bench
 ```
 
@@ -99,6 +100,7 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 | `review-cycle/` | Runs implement → fresh-context code review → apply-review feedback as a managed workflow | `/review-cycle add input validation` |
 | `ralphy-loop/` | Repeats the same task with autonomous prompts, AI completion verification, and per-iteration context pruning | `/ralphy-loop 5 harden edge cases` |
 | `session-name.ts` | Adds `/session-name <name>` to label the current session | `/session-name auth-refactor` |
+| `t3-compaction-reminder.ts` | [Reminds T3 agents to reread skills after compaction](#t3-compaction-reminder) (opt-in) | `--t3-compaction-reminder` |
 | `terminal-bench.ts` | Migrated from `feat/terminal-bench-optimizations`; adds Terminal-Bench prompt rules, tmux tools, environment bootstrapping, and completion verification | `pi -e ./extensions/terminal-bench.ts --terminal-bench` |
 
 ## Compact skill catalog
@@ -112,6 +114,12 @@ The extension keeps Pi's catalog if a visible file does not match the shared pat
 Agents that check their work with screenshots resend every earlier one with each model call, which can reach 30 MB per request. Pass `--image-budget` to replace the oldest images from tool results with a short note once that saves at least 4 MB. The newest ones up to 2 MB stay, at least three. Images from your own messages, images the model has not seen yet and the saved transcript stay untouched.
 
 Trimming happens in batches because every change to earlier messages invalidates the prompt cache from that point. Keeping a sliding window of the last few images instead would break it with every new screenshot.
+
+## T3 compaction reminder
+
+Enable `--t3-compaction-reminder` in a T3 Code Pi process (`T3CODE_THREAD_ID` set) with the `read` tool and the `t3-code` and `softwareentwicklung` skills available. After a successful manual, threshold or overflow compaction, the next request on that branch gets one German reminder to reread `t3-code` and, for development work, `softwareentwicklung`. The model decides whether the task is development work.
+
+The reminder does not start a turn, execute tools, enforce compliance or change the saved transcript. It is not replayed on startup or reload. Omit the flag to disable it.
 
 ## Permission gate
 
@@ -605,6 +613,7 @@ pi-extensions/
 │   │   ├── core.ts
 │   │   └── index.ts
 │   ├── session-name.ts
+│   ├── t3-compaction-reminder.ts
 │   ├── terminal-bench.ts
 │   └── terminal-bench.system-prompt.template.md
 ├── themes/
