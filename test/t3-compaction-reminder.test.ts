@@ -192,14 +192,15 @@ test("moves Anthropic cache_control off the ephemeral reminder onto the previous
       { role: "system", content: [], output_config: { effort: "medium" } },
     ],
   };
-  const shifted = await beforeRequest(structuredClone(effortPayload)) as typeof effortPayload;
+  const suppliedEffort = structuredClone(effortPayload);
+  const shifted = await beforeRequest(suppliedEffort) as typeof effortPayload;
   assert.deepEqual(shifted.messages[2].content[0], {
     type: "tool_result", tool_use_id: "t1", content: "ok", is_error: false, cache_control: marker,
   });
   assert.deepEqual(shifted.messages[3].content[0], { type: "text", text: reminderText });
   assert.deepEqual(shifted.messages[4], effortPayload.messages[4]);
-  // Original payload object is not mutated in place.
-  assert.equal("cache_control" in effortPayload.messages[2].content[0], false);
+  // Supplied payload object is not mutated in place (neither attachment nor removal).
+  assert.deepEqual(suppliedEffort, effortPayload);
 
   // 2. Idle compaction with string user prompt and no effort suffix.
   const stringUserPayload = {
