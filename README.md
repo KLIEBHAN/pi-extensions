@@ -119,7 +119,7 @@ Trimming happens in batches because every change to earlier messages invalidates
 
 Enable `--t3-compaction-reminder` in a T3 Code Pi process (`T3CODE_THREAD_ID` set) with the `read` tool and the `t3-code` and `softwareentwicklung` skills available. After a successful manual, threshold or overflow compaction, the next request on that branch gets one German reminder to reread `t3-code` and, for development work, `softwareentwicklung`. The model decides whether the task is development work.
 
-The reminder does not start a turn, execute tools, enforce compliance or change the saved transcript. It is not replayed on startup or reload. Omit the flag to disable it.
+The reminder stays pending across failed attempts and visits to other branches until the first normal reply or tool call on the compacted branch. Only the latest compaction on the active branch applies. The extension does not start a turn, execute tools, enforce compliance or change the saved transcript. Startup and reload clear pending reminders. Omit the flag to disable it.
 
 ## Permission gate
 

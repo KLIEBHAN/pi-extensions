@@ -14,24 +14,36 @@ export default function t3CompactionReminder(pi: ExtensionAPI) {
     description: "Remind T3 agents to reread required skills on the first request after compaction",
   });
 
-  let pending: string | undefined;
-  pi.on("session_start", () => { pending = undefined; });
+  const pending = new Set<string>();
+  let inFlight: string | undefined;
+  pi.on("session_start", () => {
+    pending.clear();
+    inFlight = undefined;
+  });
   pi.on("session_compact", (_, ctx) => {
     if (pi.getFlag(flag) !== true || !process.env.T3CODE_THREAD_ID?.trim()) return;
     // Pi can report the first entry with the same summary text. Use the actual branch tip.
-    pending = getLatestCompactionEntry(ctx.sessionManager.getBranch())?.id;
+    const latest = getLatestCompactionEntry(ctx.sessionManager.getBranch());
+    if (latest) pending.add(latest.id);
   });
 
   // Automatic compaction may resume between tool rounds without before_agent_start.
   // Only modify the outgoing copy. Never enqueue a turn or persist the reminder.
   pi.on("context_with_system", ({ messages }, ctx) => {
-    if (!pending) return;
-    const expected = pending;
-    pending = undefined;
+    inFlight = undefined;
+    if (!pending.size) return;
     const latest = getLatestCompactionEntry(ctx.sessionManager.getBranch());
-    if (latest?.id !== expected) return;
+    if (!latest || !pending.has(latest.id)) return;
+    inFlight = latest.id;
     messages.push({
       role: "custom", customType: flag, display: false, content: reminder, timestamp: Date.now(),
     });
+  });
+
+  // A retry builds a fresh context. Consume only the reminder sent on this attempt.
+  pi.on("message_end", ({ message }) => {
+    if (!inFlight || message.role !== "assistant") return;
+    if (message.stopReason === "stop" || message.stopReason === "toolUse") pending.delete(inFlight);
+    inFlight = undefined;
   });
 }

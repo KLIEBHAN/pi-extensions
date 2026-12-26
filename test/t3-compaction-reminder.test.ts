@@ -38,7 +38,15 @@ async function fixture(enabled = true) {
       fromExtension: false, willRetry: reason === "overflow" });
   }
   const request = () => runner.emitContext(manager.buildSessionProjection().messages);
-  return { manager, runner, compact, request };
+  async function finish(stopReason: "stop" | "toolUse" | "error" | "aborted") {
+    await runner.emitMessageEnd({ type: "message_end", message: {
+      role: "assistant", timestamp: Date.now(), content: [], stopReason,
+      provider: "test", api: "openai-responses", model: "test",
+      usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    } });
+  }
+  return { manager, runner, compact, request, finish };
 }
 
 test("off by default and outside T3; startup and failed compactions do not arm it", async () => {
@@ -54,8 +62,8 @@ test("off by default and outside T3; startup and failed compactions do not arm i
   assert.deepEqual(await request(), manager.buildSessionProjection().messages);
 });
 
-test("one request per successful compaction, including overflow and consecutive compactions", async () => {
-  const { manager, request, compact } = await fixture();
+test("one successful response per reminder, including overflow and consecutive compactions", async () => {
+  const { manager, request, compact, finish } = await fixture();
   for (const reason of ["manual", "threshold", "overflow"] as const) {
     await compact(reason);
     const saved = manager.buildSessionProjection().messages;
@@ -67,6 +75,7 @@ test("one request per successful compaction, including overflow and consecutive 
     assert.match(note.content, /Bei Code.*softwareentwicklung\/SKILL.md/);
     assert.match(note.content, /keine weiteren Aufrufe/);
     assert.equal(convertToLlm(first).at(-1)?.role, "user");
+    await finish("stop");
     assert.deepEqual(await request(), saved);
     assert.deepEqual(manager.buildSessionProjection().messages, saved);
   }
@@ -75,13 +84,30 @@ test("one request per successful compaction, including overflow and consecutive 
   assert.equal((await request()).filter(m => m.role === "custom").length, 1);
 });
 
-test("never carries a pending reminder into a different branch or reloaded session", async () => {
-  const { runner, manager, request, compact } = await fixture();
+test("retrying a failed or aborted request keeps the reminder until a tool round succeeds", async () => {
+  const { manager, request, compact, finish } = await fixture();
+  await compact();
+  for (const reason of ["error", "aborted", "toolUse"] as const) {
+    assert.equal((await request()).filter(m => m.role === "custom").length, 1);
+    await finish(reason);
+  }
+  assert.deepEqual(await request(), manager.buildSessionProjection().messages);
+});
+
+test("branch visits preserve independent reminders, reload clears them", async () => {
+  const { runner, manager, request, compact, finish } = await fixture();
   const root = manager.appendMessage({ role: "user", content: "first", timestamp: 1 });
   await compact();
+  const branch = manager.getLeafId();
+  assert.ok(branch);
   manager.branch(root);
   assert.deepEqual(await request(), manager.buildSessionProjection().messages);
+  await finish("stop");
   await compact();
+  assert.equal((await request()).at(-1)?.role, "custom");
+  await finish("stop");
+  manager.branch(branch);
+  assert.equal((await request()).at(-1)?.role, "custom");
   await runner.emit({ type: "session_start", reason: "reload" });
   assert.deepEqual(await request(), manager.buildSessionProjection().messages);
 });
