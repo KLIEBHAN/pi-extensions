@@ -131,6 +131,7 @@ test("packed collection installs cleanly and is discovered by the supported Pi v
       "extensions/ralphy-loop/index.ts",
       "extensions/review-cycle/index.ts",
       "extensions/session-name.ts",
+      "extensions/t3-compaction-reminder.ts",
       "extensions/terminal-bench.ts",
     ].sort());
     assert.equal(loadedPaths.some((path) => path.endsWith("/core.ts")), false);
