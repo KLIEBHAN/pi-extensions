@@ -385,7 +385,7 @@ test("commutes with compact-skill-catalog in both extension load orders", async 
     const out = await fx.runner.emitContext(fx.manager.buildSessionProjection().messages);
     assert.equal(out.filter((m) => m.role === "system").length, 1);
     const head = out[0] as SystemMessage;
-    assert.match(head.sections?.skills ?? "", /\{name\}\/SKILL\.md/);
+    assert.ok((head.sections?.skills ?? "").includes(join(skillRoot, "{name}", "SKILL.md")));
     assert.doesNotMatch(head.sections?.skills ?? "", /<location>/);
     outputs.push(head);
   }
