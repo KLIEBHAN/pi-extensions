@@ -1,6 +1,11 @@
 // Temporary workaround for https://github.com/earendil-works/pi/issues/13758:
 // remove once Pi folds prompt/tool updates directly into compaction.systemMessage.
-import { getCurrentSystemMessage, type SystemMessage, type Tool } from "@earendil-works/pi-ai";
+import {
+  declarationsEqual,
+  getCurrentSystemMessage,
+  type SystemMessage,
+  type Tool,
+} from "@earendil-works/pi-ai";
 import {
   type ExtensionAPI,
   getLatestCompactionEntry,
@@ -30,14 +35,45 @@ function findPreAssistantPostCompactionSystems(branch: readonly SessionEntry[]):
   return updates;
 }
 
+function sameSystemContent(a: SystemMessage["content"], b: SystemMessage["content"]): boolean {
+  const left = a ?? "";
+  const right = b ?? "";
+  if (left === right) return true;
+  if (typeof left === "string" || typeof right === "string") return false;
+  return left.length === right.length
+    && left.every((block, idx) => block.type === right[idx]?.type && block.text === right[idx]?.text);
+}
+
 function sameSystemIdentity(candidate: SystemMessage, expected: SystemMessage): boolean {
   if (candidate === expected) return true;
   if (candidate.timestamp !== expected.timestamp) return false;
-  const a = candidate.content ?? "";
-  const b = expected.content ?? "";
-  if (a === b) return true;
-  if (typeof a === "string" || typeof b === "string") return false;
-  return a.length === b.length && a.every((block, idx) => block.type === b[idx]?.type && block.text === b[idx]?.text);
+  if (!sameSystemContent(candidate.content, expected.content)) return false;
+
+  const aSections = candidate.sections ?? {};
+  const bSections = expected.sections ?? {};
+  const aKeys = Object.keys(aSections);
+  if (aKeys.length !== Object.keys(bSections).length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bSections, key)) return false;
+    const av = aSections[key];
+    const bv = bSections[key];
+    if (key === "skills") {
+      // Allow compact-skill-catalog to rewrite a non-null skills section string.
+      if ((av === null) !== (bv === null)) return false;
+    } else if (av !== bv) {
+      return false;
+    }
+  }
+
+  const aAdded = candidate.toolsAdded ?? [];
+  const bAdded = expected.toolsAdded ?? [];
+  if (aAdded.length !== bAdded.length) return false;
+  if (!aAdded.every((tool, idx) => declarationsEqual(tool, bAdded[idx]!))) return false;
+
+  const aRemoved = candidate.toolsRemoved ?? [];
+  const bRemoved = expected.toolsRemoved ?? [];
+  if (aRemoved.length !== bRemoved.length) return false;
+  return aRemoved.every((ref, idx) => ref.name === bRemoved[idx]?.name);
 }
 
 function collectKeptToolCallNames(messages: readonly unknown[], endIndexExclusive: number): Set<string> {
@@ -79,10 +115,11 @@ export default function compactionSystemFold(pi: ExtensionAPI) {
     let matched = 0;
     for (let i = 2; i < messages.length && matched < expected.length; i++) {
       const msg = messages[i];
-      if (msg?.role === "system" && sameSystemIdentity(msg, expected[matched]!)) {
-        foldIndices.push(i);
-        matched++;
-      }
+      if (msg?.role !== "system") continue;
+      // Treat any unmatched system message as a fold barrier so replay order never reverses.
+      if (!sameSystemIdentity(msg, expected[matched]!)) break;
+      foldIndices.push(i);
+      matched++;
     }
     if (foldIndices.length === 0) return;
 
@@ -109,6 +146,9 @@ export default function compactionSystemFold(pi: ExtensionAPI) {
     const nextHead: SystemMessage = referencedRemovals.length > 0
       ? { ...merged, toolsAdded: [...(merged.toolsAdded ?? []), ...referencedRemovals] }
       : merged;
+    // Do not empty a non-empty leading tool list: Anthropic's serializer requires at least one
+    // leading tool declaration to keep subsequent mid-conversation tool additions inline.
+    if ((head.toolsAdded?.length ?? 0) > 0 && (nextHead.toolsAdded?.length ?? 0) === 0) return;
     const removalStub: SystemMessage | undefined = referencedRemovals.length > 0
       ? {
           role: "system",

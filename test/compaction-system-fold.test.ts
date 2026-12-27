@@ -293,13 +293,14 @@ test("keeps declaration and minimal removal stub when a purely removed tool appe
   assert.deepEqual(midSystems[0]!.toolsRemoved, [{ name: "legacy_used" }]);
 });
 
-test("only folds updates after the latest compaction and leaves synthetic system messages untouched", async () => {
+test("only folds updates after the latest compaction and respects synthetic system messages as replay barriers", async () => {
   const { manager, runner } = await createFixture(true);
+  const legacyTool = makeTool("legacy", "legacy v1");
   manager.appendMessage({
     role: "system",
     content: "",
-    sections: { preamble: "Base", skills: "<skills>\nv1\n</skills>" },
-    toolsAdded: [makeTool("read", "read v1")],
+    sections: { preamble: "Base", s: "v1" },
+    toolsAdded: [makeTool("read", "read v1"), legacyTool],
     timestamp: 10,
   });
   manager.appendMessage({ role: "user", content: "turn 1", timestamp: 11 });
@@ -308,7 +309,7 @@ test("only folds updates after the latest compaction and leaves synthetic system
   manager.appendMessage({
     role: "system",
     content: "",
-    sections: { skills: "<skills>\nv2\n</skills>" },
+    sections: { s: "v2" },
     timestamp: 20,
   });
   manager.appendMessage({ role: "user", content: "turn 2", timestamp: 21 });
@@ -317,23 +318,67 @@ test("only folds updates after the latest compaction and leaves synthetic system
   manager.appendMessage({
     role: "system",
     content: "",
-    sections: { skills: "<skills>\nv3\n</skills>" },
+    sections: { s: "v3" },
+    toolsRemoved: [{ name: "legacy" }],
     timestamp: 30,
   });
   manager.appendMessage({ role: "user", content: "turn 3", timestamp: 31 });
 
   const saved = manager.buildSessionProjection().messages;
-  const syntheticSystem: SystemMessage = {
+
+  // 1. A synthetic system message AFTER the saved update leaves the synthetic message intact while folding the saved update.
+  const trailingSynthetic: SystemMessage = {
     role: "system",
-    content: "Injected by another extension",
+    content: "Injected after saved update",
     timestamp: 30,
   };
-  const withSynthetic = [...saved.slice(0, 2), syntheticSystem, ...saved.slice(2)];
-  const out = await runner.emitContext(withSynthetic);
+  const withTrailing = [...saved, trailingSynthetic];
+  const outTrailing = await runner.emitContext(withTrailing);
+  assert.equal((outTrailing[0] as SystemMessage).sections?.s, "v3");
+  assert.deepEqual(
+    outTrailing.slice(1).filter((m) => m.role === "system"),
+    [trailingSynthetic],
+  );
 
-  assert.equal((out[0] as SystemMessage).sections?.skills, "<skills>\nv3\n</skills>");
-  const remainingMidSystems = out.slice(1).filter((m) => m.role === "system") as SystemMessage[];
-  assert.deepEqual(remainingMidSystems, [syntheticSystem]);
+  // 2. A synthetic system message BEFORE the saved update (even with matching timestamp and empty content)
+  // acts as a fold barrier so replay order never reverses.
+  const leadingSyntheticSameTs: SystemMessage = {
+    role: "system",
+    content: "",
+    sections: { s: "synthetic", injected: "keep" },
+    toolsAdded: [legacyTool],
+    timestamp: 30,
+  };
+  const withLeading = [...saved.slice(0, 2), leadingSyntheticSameTs, ...saved.slice(2)];
+  const outLeading = await runner.emitContext(withLeading);
+  assert.deepEqual(outLeading, withLeading);
+});
+
+test("skips folding when the update removes all initial tools so native inline tool changes stay enabled", async () => {
+  const { manager, runner } = await createFixture(true);
+  manager.appendMessage({
+    role: "system",
+    content: "",
+    sections: { preamble: "Base", s: "v1" },
+    toolsAdded: [makeTool("read", "read v1")],
+    timestamp: 10,
+  });
+  manager.appendMessage({ role: "user", content: "hi", timestamp: 11 });
+  manager.appendMessage(makeAssistant(12, "stop"));
+  manager.appendCompaction("Summary", null, 100_000);
+  manager.appendMessage({
+    role: "system",
+    content: "",
+    sections: { s: "v2" },
+    toolsRemoved: [{ name: "read" }],
+    timestamp: 20,
+  });
+  manager.appendMessage({ role: "user", content: "resume", timestamp: 21 });
+
+  const saved = manager.buildSessionProjection().messages;
+  const out = await runner.emitContext(saved);
+  assert.deepEqual(out, saved);
+  assert.deepEqual((out[0] as SystemMessage).toolsAdded?.map((t) => t.name), ["read"]);
 });
 
 test("commutes with compact-skill-catalog in both extension load orders", async () => {
