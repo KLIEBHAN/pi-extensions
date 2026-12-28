@@ -4,7 +4,7 @@ import type { ContextEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent
 const flag = "image-budget";
 /** Base64 characters, which is what a request carries. */
 const TARGET = 2_000_000;
-const MIN_SAVING = 4_000_000;
+const MIN_SAVING = 16_000_000;
 const MIN_IMAGES = 3;
 const PLACEHOLDER = "[Older image left out to keep requests small. If you still need it, read the file again or take a new screenshot.]";
 
@@ -61,7 +61,7 @@ export default function imageBudget(pi: ExtensionAPI) {
   pi.registerFlag(flag, {
     type: "boolean",
     default: false,
-    description: "Leave older tool-result images out of model requests once that saves 4 MB",
+    description: "Leave older tool-result images out of model requests once that saves 16 MB",
   });
 
   // Pi passes a copy, so the saved transcript keeps every image. Editing it in place also keeps system messages where

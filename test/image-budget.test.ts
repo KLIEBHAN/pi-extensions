@@ -39,34 +39,34 @@ const images = (messages: Message[]) => messages.flatMap((message) =>
 const notes = (messages: Message[]) => JSON.stringify(messages).split("Older image left out").length - 1;
 
 test("is opt-in and leaves small conversations alone", async () => {
-  const large = [user(), ...steps(8, 1)];
+  const large = [user(), ...steps(11, 2)];
   assert.deepEqual(await send(large, false), large);
-  const small = [user(), ...steps(6, 1)];
+  const small = [user(), ...steps(18, 1)];
   assert.deepEqual(await send(small), small);
 });
 
 test("trims to the newest images and keeps the saved transcript", async () => {
-  const transcript = [user(), ...steps(7, 1)];
+  const transcript = [user(), ...steps(19, 1)];
   const saved = structuredClone(transcript);
   const sent = await send(transcript);
-  assert.deepEqual(images(sent), ["s4", "s5", "s6"]);
-  assert.equal(notes(sent), 4);
+  assert.deepEqual(images(sent), ["s16", "s17", "s18"]);
+  assert.equal(notes(sent), 16);
   assert.equal(sent.length, transcript.length);
   assert.deepEqual(transcript, saved);
   // With smaller images TARGET allows more than the minimum of three.
-  assert.equal(images(await send([user(), ...steps(12, 0.5)])).length, 4);
+  assert.equal(images(await send([user(), ...steps(36, 0.5)])).length, 4);
 });
 
 test("never drops images the model has not seen, or images from the user", async () => {
-  const shots = Array.from({ length: 9 }, (_, i) => image(`n${i};`, 1));
-  const parallel = [user(image("mine;", 5)), ...steps(4, 1), assistant(), tool(...shots.slice(0, 5)), tool(...shots.slice(5))];
+  const shots = Array.from({ length: 11 }, (_, i) => image(`n${i};`, 2));
+  const parallel = [user(image("mine;", 17)), ...steps(8, 2), assistant(), tool(...shots.slice(0, 5)), tool(...shots.slice(5))];
   assert.deepEqual(images(await send(parallel)), ["mine", ...shots.map(({ data }) => data.split(";")[0])]);
   // Seen once, they fall under the budget at the next call.
-  assert.deepEqual(images(await send([...parallel, assistant(), tool()])), ["mine", "n6", "n7", "n8"]);
+  assert.deepEqual(images(await send([...parallel, assistant(), tool()])), ["mine", "n8", "n9", "n10"]);
 });
 
-// 30 images each: 1 MB ones go from seven to three, 2.4 MB ones from five to three.
-for (const [mb, most, expected] of [[1, 6, 6], [2.4, 4, 13]]) test(`changes an already sent prefix only when it trims, not on every call (${mb} MB)`, async () => {
+// 30 images each: 2 MB ones go from eleven to three, 2.4 MB ones from ten to three.
+for (const [mb, most, expected] of [[2, 10, 3], [2.4, 9, 3]]) test(`changes an already sent prefix only when it trims, not on every call (${mb} MB)`, async () => {
   const transcript = [system("prompt"), user(), ...steps(10, mb), system("tools changed"), ...steps(20, mb, 10)];
   let previous: Message[] = [];
   let breaks = 0;
