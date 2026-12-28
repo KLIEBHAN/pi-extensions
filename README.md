@@ -13,6 +13,7 @@ pi -e ./extensions/hello.ts
 pi -e ./extensions/notify.ts
 pi -e ./extensions/copy-prompt.ts
 pi -e ./extensions/compact-skill-catalog.ts --compact-skill-catalog
+pi -e ./extensions/compaction-system-fold.ts --compaction-system-fold
 pi -e ./extensions/permission-gate.ts
 pi -e ./extensions/auto-mode --auto-goal "improve onboarding robustness"
 pi -e ./extensions/prompt-autocomplete --prompt-autocomplete
@@ -91,6 +92,7 @@ Use `~/.pi/agent/extensions/` for all projects and `.pi/extensions/` for the cur
 | `notify.ts` | Adds `/notify` for lightweight in-app notifications | `/notify build finished` |
 | `copy-prompt.ts` | Adds `Alt+C` / `Ctrl+Alt+C` to copy the current prompt draft to the system clipboard, including a macOS `Option+C` fallback | `pi -e ./extensions/copy-prompt.ts` |
 | `compact-skill-catalog.ts` | [Lists skills under one shared path](#compact-skill-catalog) (opt-in) | `pi -e ./extensions/compact-skill-catalog.ts --compact-skill-catalog` |
+| `compaction-system-fold.ts` | [Folds immediate post-compaction system updates into the leading system message](#compaction-system-fold) (opt-in) | `pi -e ./extensions/compaction-system-fold.ts --compaction-system-fold` |
 | `image-budget.ts` | [Leaves older screenshots out of model requests](#image-budget) (opt-in) | `pi -e ./extensions/image-budget.ts --image-budget` |
 | `permission-gate.ts` | [Blocks broad process kills and stash changes, confirms destructive commands](#permission-gate) | `pi -e ./extensions/permission-gate.ts` |
 | `ask-user-question.ts` | Adds the `ask_user_question` tool: structured single- or multi-select questions with an "Other" free-text answer, shown as question cards in T3 Code | `pi -e ./extensions/ask-user-question.ts` |
@@ -120,6 +122,12 @@ Trimming happens in batches because every change to earlier messages invalidates
 Enable `--t3-compaction-reminder` in a T3 Code Pi process (`T3CODE_THREAD_ID` set) with the `read` tool and the `t3-code` and `softwareentwicklung` skills available. After a successful manual, threshold or overflow compaction, the next request on that branch gets one German reminder to reread `t3-code` and, for development work, `softwareentwicklung`. The model decides whether the task is development work.
 
 The reminder stays pending across failed attempts and visits to other branches until the first normal reply or tool call on the compacted branch. Only the latest compaction on the active branch applies. The extension does not start a turn, execute tools, enforce compliance or change the saved transcript. Startup and reload clear pending reminders. Omit the flag to disable it.
+
+## Compaction system fold
+
+Pass `--compaction-system-fold` to work around [earendil-works/pi#13758](https://github.com/earendil-works/pi/issues/13758). When a resumed session compacts after prompt sections or tool definitions changed, Pi snapshots the pre-compaction `systemMessage` and immediately appends a mid-conversation `role: "system"` delta, duplicating those sections and tool schemas on every turn until the next compaction.
+
+On each request in a compacted branch, the extension folds any `role: "system"` entries that appeared after the latest compaction and before the first completed post-compaction assistant reply into the leading system message. Later mid-conversation updates stay untouched so the prompt cache remains stable across turns and restarts. If a purely removed tool was called in the kept pre-compaction turns, its declaration stays in the leading tool list and a minimal `toolsRemoved` entry remains in place. If folding would empty a non-empty leading tool list, the update stays in place so native inline tool changes stay enabled. The saved transcript is never modified. Omit the flag to disable it.
 
 ## Permission gate
 
@@ -599,6 +607,7 @@ pi-extensions/
 │   ├── hello.ts
 │   ├── notify.ts
 │   ├── compact-skill-catalog.ts
+│   ├── compaction-system-fold.ts
 │   ├── image-budget.ts
 │   ├── copy-prompt.ts
 │   ├── permission-gate.ts

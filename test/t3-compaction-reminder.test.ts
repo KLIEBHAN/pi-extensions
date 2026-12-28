@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
+import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
   convertToLlm, createAgentSession, DefaultResourceLoader, discoverAndLoadExtensions,
   ExtensionRunner, ModelRegistry, ModelRuntime, SessionManager, SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { startMockAnthropicProvider, type WireMessage } from "./helpers/anthropic-mock.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-reminder-"));
 const extension = resolve("extensions/t3-compaction-reminder.ts");
@@ -302,71 +302,17 @@ test("moves Anthropic cache_control off the ephemeral reminder onto the previous
 });
 
 test("real Pi Anthropic HTTP serialization keeps compacted prefix cacheable across rounds 1 and 2", async t => {
-  type WireBlock = Record<string, unknown>;
-  type WireMessage = { role: string; content: string | WireBlock[]; output_config?: unknown };
-  const payloads: Array<{ messages: WireMessage[] }> = [];
-  let round = 0;
-
   const samplePath = join(dir, "cache-sample.txt");
   writeFileSync(samplePath, "sample");
-
-  const sendSse = (res: import("node:http").ServerResponse, body: { tool?: { id: string; path: string }; text?: string; inputTokens: number }) => {
-    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
-    const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    send("message_start", {
-      type: "message_start",
-      message: {
-        id: `msg_${round}`, type: "message", role: "assistant", content: [],
-        model: "claude-test", stop_reason: null, stop_sequence: null,
-        usage: { input_tokens: body.inputTokens, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
-      },
-    });
-    if (body.tool) {
-      send("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: body.tool.id, name: "read", input: {} } });
-      send("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ path: body.tool.path }) } });
-      send("content_block_stop", { type: "content_block_stop", index: 0 });
-      send("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 10 } });
-    } else {
-      send("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
-      send("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: body.text ?? "ok" } });
-      send("content_block_stop", { type: "content_block_stop", index: 0 });
-      send("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 10 } });
-    }
-    send("message_stop", { type: "message_stop" });
-    res.end();
-  };
-
-  const server = createServer((req, res) => {
-    let raw = "";
-    req.on("data", chunk => { raw += chunk; });
-    req.on("end", () => {
-      round++;
-      payloads.push(JSON.parse(raw) as { messages: WireMessage[] });
-      if (round === 1) sendSse(res, { text: "noted", inputTokens: 100 });
-      else if (round === 2) sendSse(res, { tool: { id: "toolu_1", path: samplePath }, inputTokens: 100000 });
-      else if (round === 3) sendSse(res, { tool: { id: "toolu_2", path: samplePath }, inputTokens: 500 });
-      else sendSse(res, { text: "done", inputTokens: 500 });
-    });
+  const { model, payloads } = await startMockAnthropicProvider(t, runtime, {
+    providerId: "test-anthropic",
+    replyForRound: round => {
+      if (round === 1) return { text: "noted", inputTokens: 100 };
+      if (round === 2) return { tool: { id: "toolu_1", path: samplePath }, inputTokens: 100_000 };
+      if (round === 3) return { tool: { id: "toolu_2", path: samplePath }, inputTokens: 500 };
+      return { text: "done", inputTokens: 500 };
+    },
   });
-  await new Promise<void>(resolveListen => server.listen(0, "127.0.0.1", resolveListen));
-  t.after(() => new Promise<void>(resolveClose => server.close(() => resolveClose())));
-  const addr = server.address();
-  assert.ok(addr && typeof addr !== "string");
-
-  const providerId = "test-anthropic";
-  runtime.registerProvider(providerId, {
-    baseUrl: `http://127.0.0.1:${addr.port}`,
-    apiKey: "test-api-key",
-    models: [{
-      id: "claude-test", name: "Claude Test", api: "anthropic-messages",
-      reasoning: true, input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 2048,
-      compat: { forceAdaptiveThinking: true, supportsMidConvoEffort: true },
-    }],
-  });
-  t.after(() => runtime.unregisterProvider(providerId));
-  const model = runtime.getModel(providerId, "claude-test") as Model<"anthropic-messages"> | undefined;
-  assert.ok(model);
 
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: true, reserveTokens: 1000, keepRecentTokens: 1 },
